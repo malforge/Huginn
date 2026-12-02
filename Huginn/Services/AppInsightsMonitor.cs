@@ -74,10 +74,17 @@ public sealed class AppInsightsMonitor
         List<IgnoredSubject> Ignored,
         List<UnreadableResource> Unreadable);
 
+    /// <param name="currentAppVersions">
+    /// The versions the watched apps are on now, from Sentry's current releases, e.g. "4.12.1".
+    /// A failing call that names its app version (the OpenTelemetry user_agent.version) and is
+    /// not one of these comes from an old install. Empty when not known, which calls nothing old.
+    /// </param>
     public async Task<Snapshot> PollAsync(
         AppInsightsApiClient client,
         IReadOnlyList<AppInsightsComponent> components,
         AppSettings settings,
+        IReadOnlyCollection<string> currentAppVersions,
+        Deploy? deploy,
         CancellationToken ct)
     {
         List<ServiceFinding> findings = [];
@@ -98,7 +105,7 @@ public sealed class AppInsightsMonitor
             {
                 findings.AddRange(await ExamineAsync(
                     client, component, Math.Max(5, settings.AppInsightsWindowMinutes),
-                    settings, suppressed, ct));
+                    settings, suppressed, currentAppVersions, deploy, ct));
             }
             catch (OperationCanceledException)
             {
@@ -180,7 +187,8 @@ public sealed class AppInsightsMonitor
 
     private static async Task<List<ServiceFinding>> ExamineAsync(
         AppInsightsApiClient client, AppInsightsComponent component, int windowMinutes,
-        AppSettings settings, List<IgnoredSubject> suppressed, CancellationToken ct)
+        AppSettings settings, List<IgnoredSubject> suppressed, IReadOnlyCollection<string> currentAppVersions,
+        Deploy? deploy, CancellationToken ct)
     {
         List<ServiceFinding> findings = [];
         string window = $"{windowMinutes}m";
@@ -198,7 +206,9 @@ public sealed class AppInsightsMonitor
         // spelling that turns out to be. A raw path folded into a routed name is never the one shown.
         QueryTable routes = await client.QueryAsync(component.AppId, $"""
             let named = materialize({RouteName.Requests(window, role)}
-                | extend route = {RouteName.Template("name")}, own = {RouteName.Key("name")});
+                | extend route = {RouteName.Template("name")}, own = {RouteName.Key("name")},
+                         appVersion = extract(@"^(\d+\.\d+\.\d+)", 1, tostring(customDimensions["user_agent.version"])),
+                         platform = tostring(split(client_OS, " ")[0]));
             let spellings = named
                 | summarize calls = count() by key, route, native = own == key
                 | order by key asc, native desc, calls desc, route asc
@@ -214,11 +224,17 @@ public sealed class AppInsightsMonitor
                         codes = strcat_array(make_set_if(resultCode, success == false and isnotempty(resultCode), {MaxCodesPerRoute}), ", "),
                         lastFailed = maxif(timestamp, success == false),
                         recorded = count(),
-                        users = dcountif(user_AuthenticatedId, success == false and isnotempty(user_AuthenticatedId))
+                        users = dcountif(user_AuthenticatedId, success == false and isnotempty(user_AuthenticatedId)),
+                        firstFailed = minif(timestamp, success == false),
+                        gaveUp = sumif(itemCount, success == false and toint(resultCode) in ({GaveUpCodes(settings)})),
+                        versioned = sumif(itemCount, success == false and isnotempty(appVersion)),
+                        onCurrent = sumif(itemCount, success == false and appVersion in ({VersionList(currentAppVersions)})),
+                        platforms = strcat_array(make_set_if(platform, success == false and isnotempty(platform), 3), ", ")
                       by key
             | where recorded >= {MinimumRecorded} or failed > 0 or p95 >= {LatencyThresholdMs}
             | join kind=inner spellings on key
             | project-away key, key1
+            | extend versionsKnown = {(VersionList(currentAppVersions) != "\"(no current release)\"" ? "true" : "false")}
             """, ct);
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -266,6 +282,7 @@ public sealed class AppInsightsMonitor
         findings.AddRange(FromExceptions(exceptions, component, windowMinutes, settings, suppressed, now));
 
         await AddTrendsAsync(client, component, findings, windowMinutes, ct);
+        await AddBeforeDeployAsync(client, component, findings, deploy, ct);
 
         // Every request counts here, not only routes busy enough to be judged, or a resource
         // whose traffic is spread thinly would read as dead.
@@ -288,6 +305,74 @@ public sealed class AppInsightsMonitor
         return findings;
     }
 
+    /// <summary>How long ago a deploy may be and still be asked about. Retention and cost both bound it.</summary>
+    private static readonly TimeSpan DeployLookback = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// For each failing route, how many calls failed in the day before the newest deploy, in one
+    /// query. Requests are keyed the way the findings are, a request turned away before routing
+    /// counting toward the endpoint it was for, so a route failing all week by rejections is not
+    /// taken for new. A failure here leaves the counts unset, and the window decides instead.
+    /// </summary>
+    private static async Task AddBeforeDeployAsync(
+        AppInsightsApiClient client, AppInsightsComponent component, List<ServiceFinding> findings,
+        Deploy? deploy, CancellationToken ct)
+    {
+        List<ServiceFinding> routes = [.. findings.Where(f => f.Kind == FindingKind.FailureRate)];
+        if (deploy is null || routes.Count == 0 || DateTimeOffset.UtcNow - deploy.At > DeployLookback) return;
+
+        string role = component.RoleClause.Length == 0 ? "" : " " + component.RoleClause;
+        string at = deploy.At.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        string keys = string.Join(", ", routes.Select(f => RouteName.Literal(RouteName.KeyOfTemplate(f.Subject))).Distinct());
+
+        try
+        {
+            string span = $"timestamp between (datetime({at}) - 1d .. datetime({at}))";
+            QueryTable before = await client.QueryAsync(component.AppId, $"""
+                {RouteName.RequestsWhere(span, role)}
+                | where key in ({keys})
+                | summarize calls = count(), failed = sumif(itemCount, success == false) by key
+                """, ct);
+
+            // A route with nothing recorded before the deploy says nothing about when it began
+            // failing, so it is left to the window rather than called new.
+            Dictionary<string, long> failed = [];
+            int keyAt = before.IndexOf("key"), callsAt = before.IndexOf("calls"), failedAt = before.IndexOf("failed");
+            foreach (IReadOnlyList<string> row in before.Rows)
+            {
+                if (Number(row, callsAt) > 0) failed[Text(row, keyAt)] = Number(row, failedAt);
+            }
+
+            foreach (ServiceFinding route in routes)
+                route.FailedBeforeDeploy = failed.TryGetValue(RouteName.KeyOfTemplate(route.Subject), out long n) ? n : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Error($"Could not ask {component.DisplayName} what failed before the deploy: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// The current versions as a KQL list, never empty so the query stays valid. Cut to
+    /// major.minor.patch as the recorded versions are, so a build suffix on either side does not
+    /// make a current version read as old.
+    /// </summary>
+    private static string VersionList(IReadOnlyCollection<string> versions)
+    {
+        List<string> cut =
+        [
+            .. versions
+                .Select(v => System.Text.RegularExpressions.Regex.Match(v, @"^\d+\.\d+\.\d+"))
+                .Where(m => m.Success)
+                .Select(m => $"\"{m.Value}\"")
+                .Distinct(),
+        ];
+        return cut.Count == 0 ? "\"(no current release)\"" : string.Join(", ", cut);
+    }
+
+    private static string GaveUpCodes(AppSettings settings) =>
+        settings.CallerGaveUpCodes.Count == 0 ? "-1" : string.Join(", ", settings.CallerGaveUpCodes);
+
     public static List<ServiceFinding> FromRoutes(
         QueryTable routes, AppInsightsComponent component, int windowMinutes,
         AppSettings settings, List<IgnoredSubject> suppressed, DateTimeOffset now)
@@ -302,6 +387,12 @@ public sealed class AppInsightsMonitor
         int lastFailedAt = routes.IndexOf("lastFailed");
         int recordedAt = routes.IndexOf("recorded");
         int usersAt = routes.IndexOf("users");
+        int firstFailedAt = routes.IndexOf("firstFailed");
+        int gaveUpAt = routes.IndexOf("gaveUp");
+        int versionedAt = routes.IndexOf("versioned");
+        int onCurrentAt = routes.IndexOf("onCurrent");
+        int platformsAt = routes.IndexOf("platforms");
+        int versionsKnownAt = routes.IndexOf("versionsKnown");
 
         List<ServiceFinding> findings = [];
 
@@ -360,6 +451,14 @@ public sealed class AppInsightsMonitor
                     Magnitude = rate * 100,
                     Calls = total,
                     WindowMinutes = windowMinutes,
+                    Failed = failed,
+                    HasAudience = versionedAt >= 0,
+                    CurrentVersionsKnown = string.Equals(Text(row, versionsKnownAt), "true", StringComparison.OrdinalIgnoreCase),
+                    FirstFailed = DateTimeOffset.TryParse(Text(row, firstFailedAt), out DateTimeOffset first) ? first : null,
+                    FailedCallerGaveUp = Number(row, gaveUpAt),
+                    FailedWithAppVersion = Number(row, versionedAt),
+                    FailedOnCurrentAppVersions = Number(row, onCurrentAt),
+                    FailingPlatforms = Text(row, platformsAt),
                 });
             }
 

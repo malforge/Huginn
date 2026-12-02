@@ -72,6 +72,73 @@ public sealed partial class AppSettings
     public List<string> WatchedSentryProjects { get; set; } = [];
 
     /// <summary>
+    /// The branch releases ship from, e.g. "release". A crash whose fix is merged is called
+    /// released once the merge is on this branch, and fixed but not released until then. Empty
+    /// leaves every merged fix as not released, since nothing says where shipping happens.
+    /// </summary>
+    public string SentryReleasedBranch { get; set; } = "";
+
+    /// <summary>
+    /// The day of the week a release is cut, so a fix that is merged but not released can say
+    /// when it is next picked up. Null when releases are not cut on a fixed day.
+    /// </summary>
+    public DayOfWeek? SentryReleaseCutDay { get; set; }
+
+    /// <summary>
+    /// The Sentry environment the shipped app reports as, e.g. "production". Current releases are
+    /// picked from it alone, so test builds in other environments never count. Empty uses all.
+    /// </summary>
+    public string SentryEnvironment { get; set; } = "";
+
+    /// <summary>
+    /// When each fix was first seen on the branch releases ship from, keyed "pull request|branch".
+    /// Kept across restarts, since a build is judged against it: forgetting it would make every
+    /// released fix look newer than the build people run.
+    /// </summary>
+    public Dictionary<string, DateTimeOffset> ReleasedFixesSeen { get; set; } = [];
+
+    /// <summary>Lines the now strip last showed, so it can hold their room before they arrive.</summary>
+    public int NowStripLines { get; set; }
+
+    /// <summary>
+    /// First sightings kept, the newest. Forgetting one by age would record it again as now and
+    /// make a fix that long ago failed look newer than the build. A count bounds the file instead.
+    /// </summary>
+    private const int ReleasedFixMemory = 500;
+
+    /// <summary>
+    /// When the fix was first seen on the branch, recording now when this is the first time.
+    /// Saves only when something was recorded.
+    /// </summary>
+    public DateTimeOffset FirstSeenReleased(int pullRequestId, string branch, DateTimeOffset now)
+    {
+        string key = $"{pullRequestId}|{branch}";
+        if (ReleasedFixesSeen.TryGetValue(key, out DateTimeOffset seen)) return seen;
+
+        ReleasedFixesSeen[key] = seen = now;
+        foreach (string oldest in ReleasedFixesSeen.OrderByDescending(e => e.Value).Skip(ReleasedFixMemory).Select(e => e.Key).ToList())
+            ReleasedFixesSeen.Remove(oldest);
+
+        Save();
+        return seen;
+    }
+
+    /// <summary>
+    /// Result codes that mean the caller gave up rather than the server failing, such as 499 for
+    /// a client that closed the connection. A route failing only with these is the client's doing.
+    /// </summary>
+    public List<int> CallerGaveUpCodes { get; set; } = [499];
+
+    /// <summary>
+    /// The Azure DevOps repository whose tags mark server deploys, in the project above. Empty
+    /// leaves the deploy unknown, so no failure is called new since it.
+    /// </summary>
+    public string DeployRepository { get; set; } = "";
+
+    /// <summary>Tag prefixes a deploy leaves, e.g. "deploy/". The newest tag under any of them is the live deploy.</summary>
+    public List<string> DeployTagPrefixes { get; set; } = [];
+
+    /// <summary>
     /// Sentry issues the user has muted, keyed by issue id, holding how big each was at the time.
     /// </summary>
     public Dictionary<string, SentryAcknowledgement> MutedSentryIssues { get; set; } = [];
@@ -329,11 +396,11 @@ public sealed partial class AppSettings
         return _credentialStore.Set(SentryCredentialTarget, token, "Sentry token");
     }
 
-    /// <summary>Base URL of the Sentry API, honouring the organisation data region.</summary>
+    /// <summary>Base URL of the Sentry API, honoring the organization data region.</summary>
     public string GetSentryApiBaseUrl() => $"{SentryRegionUrl.TrimEnd('/')}/api/0";
 
     /// <summary>
-    /// Auth tokens are account level rather than organisation level, so this needs only the data
+    /// Auth tokens are account level rather than organization level, so this needs only the data
     /// region and is always openable.
     /// </summary>
     /// <summary>
@@ -582,6 +649,14 @@ public sealed partial class AppSettings
             SentryOrganization = SentryOrganization,
             SentryRegionUrl = SentryRegionUrl,
             WatchedSentryProjects = WatchedSentryProjects,
+            SentryReleasedBranch = SentryReleasedBranch,
+            SentryReleaseCutDay = SentryReleaseCutDay,
+            SentryEnvironment = SentryEnvironment,
+            ReleasedFixesSeen = ReleasedFixesSeen,
+            NowStripLines = NowStripLines,
+            CallerGaveUpCodes = CallerGaveUpCodes,
+            DeployRepository = DeployRepository,
+            DeployTagPrefixes = DeployTagPrefixes,
             MutedSentryIssues = MutedSentryIssues,
             FlaggedSentryIssues = FlaggedSentryIssues,
             KnownSentryIssues = KnownSentryIssues,
@@ -655,6 +730,14 @@ public sealed partial class AppSettings
                     ? "https://sentry.io"
                     : dto.SentryRegionUrl,
                 WatchedSentryProjects = dto.WatchedSentryProjects ?? [],
+                SentryReleasedBranch = dto.SentryReleasedBranch ?? "",
+                SentryReleaseCutDay = dto.SentryReleaseCutDay,
+                SentryEnvironment = dto.SentryEnvironment ?? "",
+                ReleasedFixesSeen = dto.ReleasedFixesSeen ?? [],
+                NowStripLines = dto.NowStripLines,
+                CallerGaveUpCodes = dto.CallerGaveUpCodes ?? [499],
+                DeployRepository = dto.DeployRepository ?? "",
+                DeployTagPrefixes = dto.DeployTagPrefixes ?? [],
                 MutedSentryIssues = dto.MutedSentryIssues ?? [],
                 FlaggedSentryIssues = dto.FlaggedSentryIssues ?? [],
                 KnownSentryIssues = dto.KnownSentryIssues ?? [],
@@ -717,6 +800,14 @@ public sealed partial class AppSettings
         public string? SentryOrganization { get; set; }
         public string? SentryRegionUrl { get; set; }
         public List<string>? WatchedSentryProjects { get; set; }
+        public string? SentryReleasedBranch { get; set; }
+        public DayOfWeek? SentryReleaseCutDay { get; set; }
+        public string? SentryEnvironment { get; set; }
+        public Dictionary<string, DateTimeOffset>? ReleasedFixesSeen { get; set; }
+        public int NowStripLines { get; set; }
+        public List<int>? CallerGaveUpCodes { get; set; }
+        public string? DeployRepository { get; set; }
+        public List<string>? DeployTagPrefixes { get; set; }
         public Dictionary<string, SentryAcknowledgement>? MutedSentryIssues { get; set; }
         public Dictionary<string, string>? FlaggedSentryIssues { get; set; }
         public List<string>? KnownSentryIssues { get; set; }

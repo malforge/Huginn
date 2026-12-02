@@ -1,0 +1,22 @@
+using System;
+using System.Collections.Generic;
+
+namespace Huginn.Services.Agent;
+
+/// <summary>The server judged against its newest deploy.</summary>
+public sealed class AgentServerTile
+{
+    /// <summary>green, amber or red.</summary>
+    public string Level { get; set; } = "green";
+
+    /// <summary>The whole judgement in one line, as the strip shows it.</summary>
+    public string Line { get; set; } = "";
+
+    /// <summary>What made it amber or red.</summary>
+    public List<string> Reasons { get; set; } = [];
+
+    /// <summary>The newest deploy tag. Empty when no deploy is known.</summary>
+    public string Deploy { get; set; } = "";
+
+    public DateTimeOffset? DeployedAt { get; set; }
+}

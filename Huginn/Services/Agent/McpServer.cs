@@ -145,7 +145,11 @@ public static class McpServer
             "Unresolved Sentry issues seen in the last 14 days, most people reached first. "
             + "users, events and firstSeen are lifetime totals, as Sentry shows them; "
             + "recentUsers and recentEvents cover recentWindow. kind is crash (fatal or error) or "
-            + "report (warning or info, which the app sends on purpose). Returns JSON.",
+            + "report (warning or info, which the app sends on purpose). onCurrentRelease says "
+            + "whether it was seen in the last 7 days on the newest release of any platform "
+            + "(huginn_status names them), and currentReleaseUsers24h and currentReleaseUsers7d "
+            + "count the people it reached there. false means only older releases have it; "
+            + "absent means the current release is not known. Returns JSON.",
             new JsonObject
             {
                 ["sort"] = Prop("string", "recent (default): most people in the last 14 days first. "
@@ -459,6 +463,17 @@ public static class McpServer
     {
         StringBuilder text = new();
 
+        // The verdict first: how the shipped app is doing, before what feeds it.
+        if (snapshot["health"] is JsonObject health)
+        {
+            text.AppendLine($"NOW  {Str(health, "level").ToUpperInvariant()}: {Str(health, "detail")}");
+            foreach (JsonNode? release in Array(health, "releases"))
+                text.AppendLine($"  [{Str(release, "level")}] {Str(release, "line")}");
+            if (health["server"] is JsonObject server)
+                text.AppendLine($"  [{Str(server, "level")}] {Str(server, "line")}");
+            text.AppendLine();
+        }
+
         text.AppendLine("SOURCES");
         foreach (JsonNode? source in Array(snapshot, "sources"))
         {
@@ -477,12 +492,35 @@ public static class McpServer
             [.. crashes.Where(c => Bool(c, "raised") && !Bool(c, "muted"))];
 
         // The same two lists the pane shows: what changed, then what is biggest right now.
-        List<JsonNode?> top =
+        // Biggest on the shipped app: a crash only older releases have is counted, not listed,
+        // and one that cannot be judged against a release is ranked by its fortnight's daily
+        // average, as the pane does.
+        List<JsonNode?> candidates =
         [
             .. crashes.Where(c => !Bool(c, "raised") && !Bool(c, "muted") && !Bool(c, "setAside")
-                                  && Str(c, "kind") == "crash")
+                                  && Str(c, "kind") == "crash"),
+        ];
+        int oldOnly = candidates.Count(c => OnCurrentRelease(c) == false);
+        List<JsonNode?> top =
+        [
+            .. candidates.Where(c => OnCurrentRelease(c) != false)
+                .OrderByDescending(c => OnCurrentRelease(c) is null ? (Num(c, "recentUsers") + 13) / 14 : Num(c, "currentReleaseUsers24h"))
+                .ThenByDescending(c => OnCurrentRelease(c) is null ? (Num(c, "recentUsers") + 1) / 2 : Num(c, "currentReleaseUsers7d"))
                 .Take(5),
         ];
+
+        List<string> releases =
+        [
+            .. Array(snapshot, "currentReleases")
+                .GroupBy(r => Str(r, "project"))
+                .Select(g => $"{g.Key}: {string.Join(", ", g.Select(ReleaseLabel))}"),
+        ];
+        if (releases.Count > 0)
+        {
+            text.AppendLine();
+            text.AppendLine("CURRENT RELEASES  (newest seen per platform in the last 7 days)");
+            foreach (string line in releases) text.AppendLine($"  {line}");
+        }
 
         text.AppendLine();
         text.AppendLine($"CRASHES  ({raised.Count} raised of {crashes.Count} unresolved, "
@@ -490,8 +528,14 @@ public static class McpServer
         foreach (JsonNode? crash in raised.Take(10))
             AppendCrash(text, crash, $"[{Str(crash, "raisedReason")}] ");
 
-        if (top.Count > 0) text.AppendLine("  Most people reached in the last 14 days:");
+        if (top.Count > 0)
+            text.AppendLine(releases.Count > 0
+                ? "  Most people reached on the current releases:"
+                : "  Most people reached in the last 14 days:");
         foreach (JsonNode? crash in top) AppendCrash(text, crash, "");
+        if (oldOnly > 0)
+            text.AppendLine($"  {oldOnly} seen only on older releases, left out above "
+                            + "(huginn_crashes lists them with onCurrentRelease false).");
 
         JsonArray services = Array(snapshot, "services");
         List<JsonNode?> active = [.. services.Where(f => !Bool(f, "muted"))];
@@ -507,6 +551,8 @@ public static class McpServer
             text.AppendLine($"  [{Str(finding, "kind")}] {where}");
             text.AppendLine($"      {Str(finding, "detail")}{Suffix(finding, "context", " - ")}"
                             + Suffix(finding, "trend", " - "));
+            if (Str(finding, "audience").Length > 0)
+                text.AppendLine($"      {Str(finding, "audience")}");
         }
 
         text.AppendLine();
@@ -546,7 +592,35 @@ public static class McpServer
         text.AppendLine($"      {Num(crash, "users")} users since {day}, "
                         + $"{Num(crash, "recentUsers")} in the last {Str(crash, "recentWindow")}"
                         + Suffix(crash, "trend", " - ") + Suffix(crash, "releases", " - "));
+
+        if (Str(crash, "fix").Length > 0) text.AppendLine($"      {Str(crash, "fix")}");
+        if (Str(crash, "sameAs").Length > 0) text.AppendLine($"      {Str(crash, "sameAs")}");
+
+        switch (OnCurrentRelease(crash))
+        {
+            case true:
+                text.AppendLine($"      {Num(crash, "currentReleaseUsers24h")} on the current release in 24h, "
+                                + $"{Num(crash, "currentReleaseUsers7d")} in 7d ({Str(crash, "currentReleases")})");
+                break;
+            case false:
+                text.AppendLine("      not seen on the current releases in 7d");
+                break;
+        }
     }
+
+    private static string ReleaseLabel(JsonNode? release)
+    {
+        string label = Str(release, "label");
+        if (label.Length == 0) label = $"{Str(release, "platform")} {Str(release, "version")}";
+        string health = Str(release, "health");
+        return health.Length > 0 ? $"{label} ({health} in 24h)" : label;
+    }
+
+    /// <summary>Null when the crash could not be judged against a current release.</summary>
+    private static bool? OnCurrentRelease(JsonNode? crash) =>
+        crash?["onCurrentRelease"] is JsonValue v && v.GetValueKind() is JsonValueKind.True or JsonValueKind.False
+            ? v.GetValue<bool>()
+            : null;
 
     private static string Crashes(JsonNode snapshot, JsonObject args)
     {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Huginn.Services;
 
 namespace Huginn.Models;
 
@@ -9,6 +10,12 @@ namespace Huginn.Models;
 public sealed partial class SentryIssueItem : ObservableObject
 {
     public string Id { get; init; } = "";
+
+    /// <summary>
+    /// A shallow copy, for handing to a reader while the original is still being filled in. It
+    /// has no subscribers, since nothing has bound to it yet.
+    /// </summary>
+    public SentryIssueItem Copy() => (SentryIssueItem)MemberwiseClone();
 
     /// <summary>Human readable identifier, of the form PROJECT-SLUG-4T4.</summary>
     public string ShortId { get; init; } = "";
@@ -118,6 +125,54 @@ public sealed partial class SentryIssueItem : ObservableObject
     /// <summary>Newest app version this issue has been seen in. The first thing triage asks.</summary>
     public string LastReleaseVersion { get; set; } = "";
 
+    /// <summary>The pull request and work item its notes name. None until the detail has been read.</summary>
+    public WorkReference Reference { get; set; } = WorkReference.None;
+
+    /// <summary>
+    /// Its notes have been read, now or earlier. Until then nothing says nobody is on it, only that
+    /// Huginn has not looked yet.
+    /// </summary>
+    public bool NotesRead { get; set; }
+
+    /// <summary>
+    /// When Huginn first saw its fix on the branch releases ship from. Null until it has. Later
+    /// than the fix truly got there, never earlier, so a build compared against it is only ever
+    /// wrongly thought to lack the fix, which keeps it amber rather than wrongly red.
+    /// </summary>
+    public DateTimeOffset? FixReleasedAt { get; set; }
+
+    /// <summary>Where its fix stands. Unowned until settled from the assignee, notes and pull request.</summary>
+    public FixState FixState { get; set; }
+
+    /// <summary>The fix state as the card says it, e.g. "fixed in !4321, not released yet". Empty when unowned.</summary>
+    public string FixLine => FixStates.Line(FixState, Reference, IsOnCurrentRelease, NextCut,
+        waitingForBuild: FixReleasedAt is not { } released || NewestBuildMadeAt is not { } built
+                         || released > built - HealthJudge.BuildLag);
+
+    /// <summary>
+    /// When the newest current release it is on was made. A fix that reached the released branch
+    /// after it cannot be in any build it is crashing on. Null when not known.
+    /// </summary>
+    public DateTimeOffset? NewestBuildMadeAt { get; set; }
+
+    /// <summary>When the next release is cut, so a fix waiting on one can say when. Null when no cut day is set.</summary>
+    public DateOnly? NextCut { get; set; }
+
+    public bool HasFixLine => FixLine.Length > 0;
+
+    /// <summary>
+    /// An older unresolved issue in its project with the same title that someone is on, which
+    /// Sentry may have split this one from. Null when there is none.
+    /// </summary>
+    public SentryIssueItem? SameAs { get; set; }
+
+    /// <summary>The older issue and where its fix stands, e.g. "same crash as A07? fixed in !4317, not released yet".</summary>
+    public string SameAsLine => SameAs is null ? ""
+        : SameAs.HasFixLine ? $"same crash as {SameAs.ShortCode}? {SameAs.FixLine}"
+        : $"same crash as {SameAs.ShortCode}?";
+
+    public bool HasSameAsLine => SameAsLine.Length > 0;
+
     /// <summary>Versions affected, collapsed to one when it is only ever been seen in one.</summary>
     public string ReleaseSummary => (FirstReleaseVersion, LastReleaseVersion) switch
     {
@@ -129,6 +184,56 @@ public sealed partial class SentryIssueItem : ObservableObject
     };
 
     public bool HasRelease => !string.IsNullOrEmpty(ReleaseSummary);
+
+    /// <summary>
+    /// Every platform of its project has a known current release, and its reach there was read,
+    /// so <see cref="IsOnCurrentRelease"/> means something. False leaves the issue where its
+    /// overall reach puts it rather than sinking it on missing data.
+    /// </summary>
+    public bool IsReleaseJudged { get; set; }
+
+    /// <summary>Seen on the newest release of any platform within the last week.</summary>
+    public bool IsOnCurrentRelease => CurrentReleaseUsers7d > 0;
+
+    /// <summary>Judged against the current releases and found on none of them: only older installs have it.</summary>
+    public bool IsOldInstallsOnly => IsReleaseJudged && !IsOnCurrentRelease;
+
+    /// <summary>
+    /// Where it stands against the shipped app, e.g. "on iOS 4.12.1: 38 users today, 38 this
+    /// week" or "only on older releases this week". Empty when it could not be judged.
+    /// </summary>
+    public string CurrentReleaseLine => !IsReleaseJudged ? ""
+        : IsOnCurrentRelease
+            ? $"on {CurrentReleasesHit}: {People(CurrentReleaseUsers24h)} today, {CurrentReleaseUsers7d.ToString("N0", English)} this week"
+            : "only on older releases this week";
+
+    public bool HasCurrentReleaseLine => CurrentReleaseLine.Length > 0;
+
+    private static string People(int n) => n == 1 ? "1 user" : $"{n.ToString("N0", English)} users";
+
+    /// <summary>
+    /// People a day, which "now" ranks by first: on the current releases today when it was judged
+    /// against them, otherwise the fortnight's people spread over its days, the nearest it has
+    /// to today. An issue that could not be judged keeps a place by its own reach rather than
+    /// sinking below every judged one.
+    /// </summary>
+    public int NowDailyReach => IsReleaseJudged ? CurrentReleaseUsers24h : (RecentUserCount + 13) / 14;
+
+    /// <summary>People a week, which breaks a tie in <see cref="NowDailyReach"/>, judged or estimated the same way.</summary>
+    public int NowWeeklyReach => IsReleaseJudged ? CurrentReleaseUsers7d : (RecentUserCount + 1) / 2;
+
+    /// <summary>People it reached on the current releases in the last 24 hours.</summary>
+    public int CurrentReleaseUsers24h { get; set; }
+
+    /// <summary>People it reached on the current releases in the last 7 days.</summary>
+    public int CurrentReleaseUsers7d { get; set; }
+
+    /// <summary>People it reached on each current release it has been seen on, by <see cref="CurrentRelease.Key"/>.</summary>
+    public IReadOnlyDictionary<string, (int Day, int Week)> ReachByRelease { get; set; } =
+        new Dictionary<string, (int Day, int Week)>();
+
+    /// <summary>The current releases it has been seen on, e.g. "iOS 4.12.1, Android 4.12.0".</summary>
+    public string CurrentReleasesHit { get; set; } = "";
 
     /// <summary>Events per bucket over the last 24 hours, oldest first.</summary>
     public IReadOnlyList<double> EventSeries { get; init; } = [];

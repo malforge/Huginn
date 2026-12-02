@@ -407,5 +407,155 @@ public sealed class AdoApiClient : IDisposable
         return items;
     }
 
+    /// <summary>
+    /// A pull request by id alone, wherever it lives in the organization, with where its merge
+    /// stands against <paramref name="releasedBranch"/>. Null when it cannot be read.
+    /// </summary>
+    /// <param name="releasedBranch">The branch releases ship from, without "refs/heads/". Empty skips that check.</param>
+    public async Task<PullRequestFix?> GetPullRequestFixAsync(int id, string releasedBranch, CancellationToken ct = default)
+    {
+        using JsonDocument? pr = await GetJsonAsync(
+            $"https://dev.azure.com/{Uri.EscapeDataString(_org)}/_apis/git/pullrequests/{id}?api-version=7.0", ct);
+        if (pr is null) return null;
+
+        JsonElement root = pr.RootElement;
+        string status = root.TryGetProperty("status", out JsonElement st) ? st.GetString() ?? "" : "";
+        string merge = root.TryGetProperty("lastMergeCommit", out JsonElement lm)
+                       && lm.TryGetProperty("commitId", out JsonElement c) ? c.GetString() ?? "" : "";
+        string repo = root.TryGetProperty("repository", out JsonElement r)
+                      && r.TryGetProperty("id", out JsonElement rid) ? rid.GetString() ?? "" : "";
+
+        bool? onBranch = null;
+        if (status == "completed" && merge.Length > 0 && repo.Length > 0 && releasedBranch.Length > 0)
+            onBranch = await IsOnBranchAsync(repo, merge, releasedBranch, ct);
+
+        return new PullRequestFix(id, status, onBranch);
+    }
+
+    /// <summary>
+    /// Whether a commit is in a branch's history: its merge base with the branch tip is itself.
+    /// Null when either cannot be read.
+    /// </summary>
+    private async Task<bool?> IsOnBranchAsync(string repositoryId, string commit, string branch, CancellationToken ct)
+    {
+        string repo = $"https://dev.azure.com/{Uri.EscapeDataString(_org)}/_apis/git/repositories/{Uri.EscapeDataString(repositoryId)}";
+
+        using JsonDocument? refs = await GetJsonAsync(
+            $"{repo}/refs?filter={Uri.EscapeDataString($"heads/{branch}")}&api-version=7.0", ct);
+        if (refs is null) return null;
+
+        string tip = "";
+        foreach (JsonElement entry in refs.RootElement.GetProperty("value").EnumerateArray())
+        {
+            // The filter is a prefix, so "release" also lists "release-candidate/...".
+            if (entry.GetProperty("name").GetString() == $"refs/heads/{branch}")
+                tip = entry.GetProperty("objectId").GetString() ?? "";
+        }
+        if (tip.Length == 0) return null;
+        if (string.Equals(tip, commit, StringComparison.OrdinalIgnoreCase)) return true;
+
+        using JsonDocument? bases = await GetJsonAsync(
+            $"{repo}/commits/{Uri.EscapeDataString(commit)}/mergebases?otherCommitId={Uri.EscapeDataString(tip)}&api-version=7.1-preview.1", ct);
+        if (bases is null) return null;
+
+        return bases.RootElement.GetProperty("value").EnumerateArray()
+            .Any(b => string.Equals(b.GetProperty("commitId").GetString(), commit, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The newest tag in a repository under any of the given prefixes, e.g. "deploy/", with
+    /// when it was made. Newest by name, compared digit-aware, so both timestamped names and
+    /// version numbers order correctly. Null when there is none; a request that fails throws, so
+    /// the caller can tell "no deploy" from "could not look".
+    /// </summary>
+    public async Task<Deploy?> GetNewestTagAsync(string repository, IReadOnlyCollection<string> prefixes, CancellationToken ct = default)
+    {
+        string repo = $"{_baseUrl}/_apis/git/repositories/{Uri.EscapeDataString(repository)}";
+
+        // Peeled, so an annotated tag also names the commit it points at, and a lightweight one
+        // (which names a commit itself) is told apart without a lookup that would answer 404.
+        List<(string Name, string ObjectId, bool Annotated)> tags = [];
+        foreach (string prefix in prefixes)
+        {
+            using JsonDocument? refs = await GetJsonAsync(
+                $"{repo}/refs?filter={Uri.EscapeDataString($"tags/{prefix}")}&peelTags=true&api-version=7.0", ct)
+                ?? throw new HttpRequestException($"Could not list the tags under {prefix} in {repository}");
+
+            foreach (JsonElement entry in refs.RootElement.GetProperty("value").EnumerateArray())
+            {
+                string name = (entry.GetProperty("name").GetString() ?? "").Replace("refs/tags/", "");
+                bool annotated = entry.TryGetProperty("peeledObjectId", out JsonElement peeled)
+                                 && peeled.ValueKind == JsonValueKind.String && peeled.GetString() is { Length: > 0 };
+                tags.Add((name, entry.GetProperty("objectId").GetString() ?? "", annotated));
+            }
+        }
+
+        if (tags.Count == 0) return null;
+
+        // The prefix is part of the order, so the newest of several kinds is picked by the
+        // part after it.
+        (string newestName, string objectId, bool isAnnotated) = tags
+            .OrderByDescending(t => prefixes.Aggregate(t.Name, (n, p) => n.StartsWith(p, StringComparison.Ordinal) ? n[p.Length..] : n),
+                               NaturalComparer.Instance)
+            .First();
+
+        DateTimeOffset at = await TagDateAsync(repo, newestName, objectId, isAnnotated, ct)
+                            ?? throw new HttpRequestException($"Could not read when {newestName} was made");
+        return new Deploy(newestName, at);
+    }
+
+    /// <summary>
+    /// An annotated tag's own date. A lightweight tag has none, so it is dated by the push that
+    /// made it, which is when the deploy tagged it, and only failing that by its commit, which can
+    /// be much older.
+    /// </summary>
+    private async Task<DateTimeOffset?> TagDateAsync(string repo, string name, string objectId, bool annotated, CancellationToken ct)
+    {
+        if (annotated)
+        {
+            using JsonDocument? tag = await GetJsonAsync($"{repo}/annotatedtags/{Uri.EscapeDataString(objectId)}?api-version=7.0-preview.1", ct);
+            return tag is not null && tag.RootElement.TryGetProperty("taggedBy", out JsonElement by)
+                   && by.TryGetProperty("date", out JsonElement d) && d.TryGetDateTimeOffset(out DateTimeOffset tagged)
+                ? tagged
+                : null;
+        }
+
+        using (JsonDocument? pushes = await GetJsonAsync(
+                   $"{repo}/pushes?searchCriteria.refName={Uri.EscapeDataString($"refs/tags/{name}")}&$top=1&api-version=7.0", ct))
+        {
+            if (pushes is not null && pushes.RootElement.TryGetProperty("value", out JsonElement value)
+                && value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0
+                && value[0].TryGetProperty("date", out JsonElement pushed) && pushed.TryGetDateTimeOffset(out DateTimeOffset at))
+                return at;
+        }
+
+        using JsonDocument? commit = await GetJsonAsync($"{repo}/commits/{Uri.EscapeDataString(objectId)}?api-version=7.0", ct);
+        return commit is not null && commit.RootElement.TryGetProperty("committer", out JsonElement c)
+               && c.TryGetProperty("date", out JsonElement cd) && cd.TryGetDateTimeOffset(out DateTimeOffset committed)
+            ? committed
+            : null;
+    }
+
+    /// <summary>
+    /// A GET whose body is JSON, or null when it fails. Only a 401 raises <see cref="AuthFailed"/>:
+    /// a 403 here is one pull request or repository the token may not read, not a lapsed sign-in.
+    /// </summary>
+    private async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken ct)
+    {
+        Log.Info($"GET {url}");
+        var resp = await _http.GetAsync(url, ct);
+        Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
+
+        if (!resp.IsSuccessStatusCode)
+        {
+            Log.Error($"  Body: {Truncate(await resp.Content.ReadAsStringAsync(ct), 400)}");
+            if (resp.StatusCode is System.Net.HttpStatusCode.Unauthorized)
+                AuthFailed?.Invoke(resp.StatusCode.ToString());
+            return null;
+        }
+
+        return await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+    }
+
     public void Dispose() => _http.Dispose();
 }

@@ -1,4 +1,5 @@
 using System;
+using Huginn.Models;
 using System.Runtime.InteropServices;
 
 namespace Huginn.Services;
@@ -50,21 +51,29 @@ public sealed class TaskbarBadgeService : IBadgeService
         }
     }
 
-    public void SetBadge(int count)
+    public void SetBadge(int count, HealthLevel level = HealthLevel.Green)
     {
         if (_taskbar == IntPtr.Zero || _hwnd == IntPtr.Zero) return;
 
         ClearCurrentIcon();
 
-        if (count <= 0)
+        if (count <= 0 && level == HealthLevel.Green)
         {
             VtableCall_SetOverlayIcon(_taskbar, _hwnd, IntPtr.Zero, null);
             return;
         }
 
-        _currentIcon = CreateBadgeIcon(count);
+        string text = count > 0 ? (count > 9 ? "9+" : count.ToString()) : "!";
+        string description = level switch
+        {
+            HealthLevel.Red => "The shipped app needs acting on",
+            HealthLevel.Amber => "The shipped app needs watching",
+            _ => $"{count} item(s) need attention",
+        };
+
+        _currentIcon = CreateBadgeIcon(text, level);
         if (_currentIcon != IntPtr.Zero)
-            VtableCall_SetOverlayIcon(_taskbar, _hwnd, _currentIcon, $"{count} item(s) need attention");
+            VtableCall_SetOverlayIcon(_taskbar, _hwnd, _currentIcon, description);
     }
 
     public void Dispose()
@@ -121,10 +130,21 @@ public sealed class TaskbarBadgeService : IBadgeService
     private static int VtableCall_SetOverlayIcon(IntPtr comObj, IntPtr hwnd, IntPtr hIcon, string? desc)
         => Marshal.GetDelegateForFunctionPointer<DSetOverlayIcon>(GetVtableSlot(comObj, VtSetOverlayIcon))(comObj, hwnd, hIcon, desc);
 
-    // ── Badge rendering (pixel-art, no GDI text) ───────────────────────
+    // Badge rendering (pixel-art, no GDI text)
 
-    private static IntPtr CreateBadgeIcon(int count)
+    /// <summary>
+    /// A filled circle with the text in white. Red is kept for a release going bad, so red on the
+    /// taskbar always means act now; amber means watch; a count with the app healthy is slate.
+    /// </summary>
+    private static IntPtr CreateBadgeIcon(string text, HealthLevel level)
     {
+        (byte blue, byte green, byte red) = level switch
+        {
+            HealthLevel.Red => ((byte)0x11, (byte)0x11, (byte)0xCC),
+            HealthLevel.Amber => ((byte)0x00, (byte)0x8C, (byte)0xE0),
+            _ => ((byte)0x8A, (byte)0x6A, (byte)0x4A),
+        };
+
         const int size = 16;
         var pixels = new byte[size * size * 4]; // BGRA
 
@@ -139,21 +159,19 @@ public sealed class TaskbarBadgeService : IBadgeService
             {
                 double alpha = Math.Clamp((r + 0.8 - dist) / 1.0, 0, 1);
                 int i = (y * size + x) * 4;
-                pixels[i + 0] = 0x11; // B
-                pixels[i + 1] = 0x11; // G
-                pixels[i + 2] = 0xCC; // R
+                pixels[i + 0] = blue;
+                pixels[i + 1] = green;
+                pixels[i + 2] = red;
                 pixels[i + 3] = (byte)(alpha * 255);
             }
         }
 
-        // Render digit(s) in white
-        var text = count > 9 ? "9+" : count.ToString();
         RenderDigits(pixels, size, text);
 
         return PixelsToHIcon(pixels, size);
     }
 
-    // 5×7 bold pixel font for digits 0–9 and '+'. Each byte's lower 5 bits = columns (MSB=left).
+    // 5×7 bold pixel font for digits 0 to 9, '+' and '!'. Each byte's lower 5 bits = columns (MSB=left).
     private const int GlyphW = 5, GlyphH = 7;
     private static readonly byte[][] MiniFont =
     [
@@ -168,6 +186,7 @@ public sealed class TaskbarBadgeService : IBadgeService
         [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110], // 8
         [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100], // 9
         [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000], // + (index 10)
+        [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100], // ! (index 11)
     ];
 
     private static void RenderDigits(byte[] pixels, int canvasSize, string text)
@@ -179,7 +198,7 @@ public sealed class TaskbarBadgeService : IBadgeService
         int curX = startX;
         foreach (char c in text)
         {
-            int idx = c == '+' ? 10 : (c - '0');
+            int idx = c switch { '+' => 10, '!' => 11, _ => c - '0' };
             if (idx < 0 || idx >= MiniFont.Length) continue;
 
             var glyph = MiniFont[idx];
@@ -227,7 +246,7 @@ public sealed class TaskbarBadgeService : IBadgeService
 
         Marshal.Copy(pixels, 0, ppvBits, pixels.Length);
 
-        // Monochrome mask — all zeros means "use the alpha in the color bitmap"
+        // Monochrome mask: all zeros means "use the alpha in the color bitmap"
         int maskStride = ((size + 15) / 16) * 2;
         var maskBits = new byte[maskStride * size];
         var hMask = CreateBitmap(size, size, 1, 1, maskBits);

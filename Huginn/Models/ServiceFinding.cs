@@ -43,6 +43,79 @@ public sealed partial class ServiceFinding : ObservableObject
 
     public bool HasContext => Context.Length > 0;
 
+    /// <summary>When it first failed within the window. Null where that is not known.</summary>
+    public DateTimeOffset? FirstFailed { get; init; }
+
+    /// <summary>
+    /// Failed calls in the day before the newest deploy. Zero says the failure is new since it,
+    /// whatever window the finding was measured over. Null where it was not asked.
+    /// </summary>
+    public long? FailedBeforeDeploy { get; set; }
+
+    /// <summary>Failed calls the caller gave up on, by a result code that says so, e.g. 499.</summary>
+    public long FailedCallerGaveUp { get; init; }
+
+    /// <summary>Failed calls that recorded the calling app's version.</summary>
+    public long FailedWithAppVersion { get; init; }
+
+    /// <summary>Failed calls from an app on a current release.</summary>
+    public long FailedOnCurrentAppVersions { get; init; }
+
+    /// <summary>The platforms the failing calls came from, e.g. "iOS, Android". Empty when not known.</summary>
+    public string FailingPlatforms { get; init; } = "";
+
+    /// <summary>
+    /// The audience was measured, which a query without the columns does not do. Dependency and
+    /// exception findings never are.
+    /// </summary>
+    public bool HasAudience { get; init; }
+
+    /// <summary>Every failure was the caller giving up, which is the client's doing rather than the server's.</summary>
+    public bool IsCallerGaveUp => HasAudience && FailedCallerGaveUp > 0 && FailedCallerGaveUp >= Failed;
+
+    /// <summary>The current app versions were known when it was measured, so a version can be called old at all.</summary>
+    public bool CurrentVersionsKnown { get; init; }
+
+    /// <summary>
+    /// Share of failures that must name their app version before the route is called old
+    /// installs only. Calls without one are unknown rather than old, so they must be a small
+    /// remainder for "only" to be true.
+    /// </summary>
+    public const double VersionedShare = 0.9;
+
+    /// <summary>
+    /// Nearly every failing call names its app version, and none of them is a current release:
+    /// only old installs call it this way.
+    /// </summary>
+    public bool IsOldInstallsOnly =>
+        HasAudience && CurrentVersionsKnown && Failed > 0
+        && FailedOnCurrentAppVersions == 0 && FailedWithAppVersion >= Failed * VersionedShare;
+
+    /// <summary>Failed calls in the window, the count the audience is measured against.</summary>
+    public long Failed { get; init; }
+
+    /// <summary>
+    /// Who it fails for, e.g. "120 failed on current app versions · iOS, Android". A missing app
+    /// version is unknown rather than old: calls that are not the app's carry none either.
+    /// </summary>
+    public string Audience
+    {
+        get
+        {
+            if (!HasAudience) return "";
+            var english = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+            string who = FailedWithAppVersion == 0 ? "app version unknown"
+                : !CurrentVersionsKnown ? "current app versions unknown"
+                : FailedOnCurrentAppVersions > 0 ? $"{FailedOnCurrentAppVersions.ToString("N0", english)} failed on current app versions"
+                : IsOldInstallsOnly ? "old app versions only"
+                : $"{FailedWithAppVersion.ToString("N0", english)} from old app versions, the rest unknown";
+            if (IsCallerGaveUp) who = "every failure is the caller giving up";
+            return FailingPlatforms.Length > 0 ? $"{who} · {FailingPlatforms}" : who;
+        }
+    }
+
+    public bool HasAudienceLine => Audience.Length > 0;
+
     /// <summary>
     /// The number the rule tripped on, used to tell whether a muted finding has since worsened.
     /// </summary>
@@ -67,7 +140,7 @@ public sealed partial class ServiceFinding : ObservableObject
     public string PortalQuery => FindingQuery.Portal(this);
 
     /// <summary>
-    /// Stable across polls so a finding can be muted or dismissed and still be recognised next
+    /// Stable across polls so a finding can be muted or dismissed and still be recognized next
     /// time. Deliberately excludes the measurement, which moves every poll.
     /// </summary>
     public string Id => IdFor(AppId, Kind, Subject);

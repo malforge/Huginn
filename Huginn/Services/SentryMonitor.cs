@@ -13,8 +13,8 @@ namespace Huginn.Services;
 /// </summary>
 public sealed class SentryMonitor
 {
-    /// <summary>Cached releases per issue, with the time they were read.</summary>
-    private readonly Dictionary<string, (DateTimeOffset Read, string First, string Last)> _releases = [];
+    /// <summary>Cached releases and note references per issue, with the time they were read.</summary>
+    private readonly Dictionary<string, (DateTimeOffset Read, string First, string Last, WorkReference Reference)> _releases = [];
 
     /// <summary>
     /// Ceiling on release lookups per poll. Each one is its own request, so a large backlog fills
@@ -28,6 +28,20 @@ public sealed class SentryMonitor
     /// the most rate-limited thing to do. The set of versions an issue appears in barely moves.
     /// </summary>
     private static readonly TimeSpan ReleaseCacheLifetime = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// How long the reading of a crash that could turn the strip red stays good, so a note
+    /// naming its fix shows within a poll or two rather than an hour.
+    /// </summary>
+    private static readonly TimeSpan PressingCacheLifetime = TimeSpan.FromMinutes(10);
+
+    private static void Restore(SentryIssueItem issue, (DateTimeOffset Read, string First, string Last, WorkReference Reference) cached)
+    {
+        issue.FirstReleaseVersion = cached.First;
+        issue.LastReleaseVersion = cached.Last;
+        issue.Reference = cached.Reference;
+        issue.NotesRead = true;
+    }
 
     /// <summary>
     /// How far before the last check an issue may have been first seen and still count as new.
@@ -186,26 +200,41 @@ public sealed class SentryMonitor
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
-        foreach (SentryIssueItem issue in issues)
+        // A crash on a current release that nobody is assigned could turn the strip red, and a
+        // note naming its fix is what keeps it amber, so those are read first and kept fresher.
+        static bool Pressing(SentryIssueItem i) => i.IsCrash && i.IsOnCurrentRelease && !i.IsAssigned;
+
+        foreach (SentryIssueItem issue in issues.OrderByDescending(Pressing))
         {
+            TimeSpan lifetime = Pressing(issue) ? PressingCacheLifetime : ReleaseCacheLifetime;
             if (_releases.TryGetValue(issue.Id, out var cached)
-                && now - cached.Read < ReleaseCacheLifetime)
+                && now - cached.Read < lifetime)
             {
                 issue.FirstReleaseVersion = cached.First;
                 issue.LastReleaseVersion = cached.Last;
+                issue.Reference = cached.Reference;
+                issue.NotesRead = true;
                 continue;
             }
 
-            if (looked >= MaxReleaseLookupsPerPoll) continue;
+            // Over the ceiling, a stale reading is better than none: a note read an hour ago
+            // still names the fix.
+            if (looked >= MaxReleaseLookupsPerPoll)
+            {
+                if (_releases.TryGetValue(issue.Id, out var stale)) Restore(issue, stale);
+                continue;
+            }
             looked++;
 
             try
             {
-                (string first, string last) = await client.GetIssueReleasesAsync(
+                (string first, string last, WorkReference reference) = await client.GetIssueReleasesAsync(
                     organizationSlug, issue.Id, ct);
                 issue.FirstReleaseVersion = first;
                 issue.LastReleaseVersion = last;
-                _releases[issue.Id] = (now, first, last);
+                issue.Reference = reference;
+                issue.NotesRead = true;
+                _releases[issue.Id] = (now, first, last, reference);
             }
             catch (OperationCanceledException)
             {
@@ -214,29 +243,391 @@ public sealed class SentryMonitor
             catch (Exception ex)
             {
                 // A missing version is worth carrying on without; the issue itself still matters.
+                // The last reading stands in, so a failed read does not forget the fix its notes name.
                 Log.Error($"Could not read releases for Sentry issue {issue.Id}: {ex.Message}");
+                if (_releases.TryGetValue(issue.Id, out var stale)) Restore(issue, stale);
             }
         }
     }
 
-    /// <summary>Most people reached first, over the last fortnight or over all time.</summary>
+    /// <summary>
+    /// How old an app's newest release may be before the app counts as retired. An app that has
+    /// shipped nothing for this long and still reports is an old install of something replaced,
+    /// whose release would otherwise be called current.
+    /// </summary>
+    public static readonly TimeSpan RetiredAfter = TimeSpan.FromDays(90);
+
+    /// <summary>Share of an app's people on a platform a release needs this week to count as current.</summary>
+    public const double CurrentShare = 0.01;
+
+    /// <summary>
+    /// The newest release per app and platform, leaving out apps whose newest release was made
+    /// longer than <see cref="RetiredAfter"/> ago. A release whose date is not known is kept.
+    /// </summary>
+    public static List<CurrentRelease> PickCurrentReleases(
+        IReadOnlyCollection<ReleaseRow> rows, IReadOnlyDictionary<string, DateTimeOffset> created, DateTimeOffset now)
+    {
+        HashSet<(string, string, string)> retired =
+        [
+            .. PickCurrentReleases(rows)
+                .Where(c => created.TryGetValue(c.Release, out DateTimeOffset at) && now - at > RetiredAfter)
+                .Select(c => (c.Project.ToLowerInvariant(), c.Package, c.Platform)),
+        ];
+
+        return PickCurrentReleases(rows.Where(r =>
+            !retired.Contains((r.Project.ToLowerInvariant(), SentryRelease.Parse(r.Release).Package, r.Platform))));
+    }
+
+    /// <summary>
+    /// The newest release per app and platform. Newest rather than most used: the release most
+    /// people are still on is last week's, and a crash that only happens there is one the
+    /// shipped app may no longer have.
+    /// </summary>
+    public static List<CurrentRelease> PickCurrentReleases(IEnumerable<ReleaseRow> rows)
+    {
+        List<(ReleaseRow Row, SentryRelease Release, string Previous)> newest =
+        [
+            .. rows
+                .Select(r => (Row: r, Release: SentryRelease.Parse(r.Release)))
+                .GroupBy(x => (x.Row.Project.ToLowerInvariant(), x.Release.Package, x.Row.Platform))
+                .Select(g =>
+                {
+                    var ordered = g.OrderByDescending(x => x.Release).ToList();
+
+                    // A build only testers run, a beta or a developer's, reports too, and is
+                    // usually the newest. The shipped app is the newest with a real share of
+                    // the people; a release just starting its rollout reaches that within hours.
+                    int total = ordered.Sum(x => x.Row.Users);
+                    int least = Math.Max(1, (int)Math.Ceiling(total * CurrentShare));
+                    var top = ordered.FirstOrDefault(x => x.Row.Users >= least);
+                    if (top.Row is null) top = ordered[0];
+
+                    // Another build of the same version is the same release to its users.
+                    string previous = ordered
+                        .FirstOrDefault(x => SentryRelease.Parse(x.Row.Release) is var p
+                                             && p.Version != top.Release.Version
+                                             && p.CompareTo(top.Release) < 0)
+                        .Row?.Release ?? "";
+                    return (top.Row, top.Release, previous);
+                }),
+        ];
+
+        HashSet<string> shared =
+        [
+            .. newest.GroupBy(x => x.Row.Project.ToLowerInvariant())
+                .Where(g => g.Select(x => x.Release.Package).Distinct().Count() > 1)
+                .Select(g => g.Key),
+        ];
+
+        return
+        [
+            .. newest
+                .Select(x => new CurrentRelease(
+                    x.Row.Project, x.Release.Package, x.Row.Platform, x.Row.Release, x.Release.Version,
+                    x.Row.Users, shared.Contains(x.Row.Project.ToLowerInvariant()), x.Previous))
+                .OrderBy(c => c.Project, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.Package, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.Platform, StringComparer.OrdinalIgnoreCase),
+        ];
+    }
+
+    /// <summary>How long the current releases and their reach stay good before they are read again.</summary>
     /// <remarks>
-    /// The fortnight says what is hurting people now, and lets a crash that was mostly fixed long
-    /// ago drop down. All time says how much a long-running crash has cost. The other count breaks
-    /// a tie, then events.
+    /// A few requests a refresh: the release rows, each candidate's date, a day and a week per
+    /// current release, and their sessions. A release
+    /// changes about weekly and the day count is a rate, so a quarter of an hour loses nothing.
+    /// </remarks>
+    private static readonly TimeSpan CurrentReleaseLifetime = TimeSpan.FromMinutes(15);
+
+    private DateTimeOffset _currentReadAt = DateTimeOffset.MinValue;
+    private List<CurrentRelease> _current = [];
+    private Dictionary<string, ReleaseReach> _reach = [];
+    private Dictionary<string, ReleaseHealth> _health = [];
+    private Dictionary<string, ReleaseHealth> _toDate = [];
+    private Dictionary<string, ReleaseHealth> _previousAtSameAge = [];
+
+    // What the window and agents read, swapped in by Publish together with the issues the
+    // reading was applied to, so nothing judges new releases against the previous poll's issues.
+    private IReadOnlyList<CurrentRelease> _publishedCurrent = [];
+    private IReadOnlyDictionary<string, ReleaseHealth> _publishedHealth = new Dictionary<string, ReleaseHealth>();
+    private IReadOnlyDictionary<string, ReleaseHealth> _publishedToDate = new Dictionary<string, ReleaseHealth>();
+    private IReadOnlyDictionary<string, ReleaseHealth> _publishedPrevious = new Dictionary<string, ReleaseHealth>();
+
+    /// <summary>Makes the last reading what <see cref="CurrentReleases"/> and the health readings return.</summary>
+    public void PublishCurrentReleases()
+    {
+        _publishedCurrent = _current;
+        _publishedHealth = _health;
+        _publishedToDate = _toDate;
+        _publishedPrevious = _previousAtSameAge;
+    }
+
+    /// <summary>Sessions on each current release since it was made, by release name.</summary>
+    public IReadOnlyDictionary<string, ReleaseHealth> CurrentReleaseHealthToDate => _publishedToDate;
+
+    /// <summary>
+    /// Sessions on each current release's previous release over the same span from when that was
+    /// made, keyed by the current release's name. The baseline a crash-free rate means anything against.
+    /// </summary>
+    public IReadOnlyDictionary<string, ReleaseHealth> PreviousReleaseHealthAtSameAge => _publishedPrevious;
+
+    /// <summary>Sessions on each current release over the last day, by release name. Empty where there are none.</summary>
+    public IReadOnlyDictionary<string, ReleaseHealth> CurrentReleaseHealth => _publishedHealth;
+
+    /// <summary>Reads the current releases again on the next poll, as after a change of watched projects.</summary>
+    public void InvalidateCurrentReleases() => _currentReadAt = DateTimeOffset.MinValue;
+
+    /// <summary>The newest release per watched project and platform, as last read.</summary>
+    public IReadOnlyList<CurrentRelease> CurrentReleases => _publishedCurrent;
+
+    /// <summary>
+    /// Reads which release each platform is on now and how far each issue reaches there, then
+    /// marks the issues. A release whose reach cannot be read leaves its project unjudged.
+    /// </summary>
+    public async Task EnrichCurrentReleasesAsync(
+        SentryApiClient client, AppSettings settings, List<SentryIssueItem> issues, CancellationToken ct)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (now - _currentReadAt >= CurrentReleaseLifetime)
+        {
+            try
+            {
+                List<string> projectIds = await client.GetProjectIdsAsync(
+                    settings.SentryOrganization, settings.WatchedSentryProjects, ct);
+                List<ReleaseRow> rows = await client.GetReleaseRowsAsync(
+                    settings.SentryOrganization, settings.WatchedSentryProjects, projectIds,
+                    settings.SentryEnvironment, ct);
+                Dictionary<string, DateTimeOffset> created = [];
+                foreach (CurrentRelease candidate in PickCurrentReleases(rows))
+                {
+                    try
+                    {
+                        if (await client.GetReleaseCreatedAsync(settings.SentryOrganization, candidate.Release, ct)
+                            is { } at)
+                            created[candidate.Release] = at;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Log.Error($"Could not read when Sentry release {candidate.Release} was made: {ex.Message}");
+                    }
+                }
+
+                List<CurrentRelease> current =
+                [
+                    .. PickCurrentReleases(rows, created, now)
+                        .Select(c => c with { Created = created.TryGetValue(c.Release, out DateTimeOffset at) ? at : null }),
+                ];
+
+                Dictionary<string, ReleaseReach> reach = [];
+                foreach (CurrentRelease release in current)
+                {
+                    try
+                    {
+                        Dictionary<string, int> day = await client.GetIssueUsersOnReleaseAsync(
+                            settings.SentryOrganization, settings.WatchedSentryProjects, release.Release,
+                            release.Platform, "24h", ct);
+                        Dictionary<string, int> week = await client.GetIssueUsersOnReleaseAsync(
+                            settings.SentryOrganization, settings.WatchedSentryProjects, release.Release,
+                            release.Platform, SentryApiClient.ReleaseWindow, ct);
+                        reach[release.Key] = new ReleaseReach(day, week);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Log.Error($"Could not read issue reach on Sentry release {release.Release}: {ex.Message}");
+                    }
+                }
+
+                Dictionary<string, ReleaseHealth> health = [];
+                try
+                {
+                    health = await client.GetReleaseHealthAsync(
+                        settings.SentryOrganization, [.. current.Select(c => c.Release).Distinct()], projectIds, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // A rate is context for the crashes, not a condition for showing them.
+                    Log.Error($"Could not read sessions for Sentry's current releases: {ex.Message}");
+                }
+
+                (Dictionary<string, ReleaseHealth> toDate, Dictionary<string, ReleaseHealth> previous) =
+                    await ReadBaselinesAsync(client, settings.SentryOrganization, current, created, projectIds, now, ct);
+
+                _current = current;
+                _reach = reach;
+                _health = health;
+                _toDate = toDate;
+                _previousAtSameAge = previous;
+                _currentReadAt = now;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Without the lens the list is still ranked by overall reach, which is what it
+                // was before there was one.
+                Log.Error($"Could not read Sentry's current releases: {ex.Message}");
+            }
+        }
+
+        ApplyCurrentReleases(issues, _current, _reach, _currentReadAt);
+    }
+
+    /// <summary>Longest span a release is measured over since it was made.</summary>
+    private static readonly TimeSpan BaselineSpan = TimeSpan.FromDays(14);
+
+    /// <summary>
+    /// Each current release's sessions since it was made, and its previous release's over the
+    /// same span from when that one was made. A release whose dates cannot be read has neither,
+    /// which leaves its rate unjudged rather than judged against the wrong span.
+    /// </summary>
+    private static async Task<(Dictionary<string, ReleaseHealth>, Dictionary<string, ReleaseHealth>)> ReadBaselinesAsync(
+        SentryApiClient client, string organization, List<CurrentRelease> current,
+        Dictionary<string, DateTimeOffset> created, IReadOnlyCollection<string> projectIds, DateTimeOffset now,
+        CancellationToken ct)
+    {
+        Dictionary<string, ReleaseHealth> toDate = [];
+        Dictionary<string, ReleaseHealth> previous = [];
+
+        foreach (CurrentRelease release in current)
+        {
+            if (!created.TryGetValue(release.Release, out DateTimeOffset madeAt)) continue;
+
+            TimeSpan age = now - madeAt;
+            if (age > BaselineSpan) age = BaselineSpan;
+            if (age <= TimeSpan.Zero) continue;
+
+            try
+            {
+                if (await client.GetReleaseHealthBetweenAsync(organization, release.Release, now - age, now, projectIds, ct)
+                    is { } mine)
+                    toDate[release.Release] = mine;
+
+                if (release.Previous.Length == 0) continue;
+                if (await client.GetReleaseCreatedAsync(organization, release.Previous, ct) is not { } previousAt)
+                    continue;
+
+                // Measured from when it was made, as the current one is, and over as long.
+                DateTimeOffset start = now - age == madeAt ? previousAt : previousAt + (now - age - madeAt);
+                if (await client.GetReleaseHealthBetweenAsync(organization, release.Previous, start, start + age, projectIds, ct)
+                    is { } theirs)
+                    previous[release.Release] = theirs;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Error($"Could not read the baseline for Sentry release {release.Release}: {ex.Message}");
+            }
+        }
+
+        return (toDate, previous);
+    }
+
+    /// <summary>
+    /// Marks each issue with its reach on the current releases of its project.
+    /// </summary>
+    /// <param name="reach">
+    /// Reach per current release, by <see cref="CurrentRelease.Key"/>. A release missing here
+    /// could not be read, and its whole project is left unjudged rather than having its issues
+    /// called old.
+    /// </param>
+    /// <param name="readAt">
+    /// When the reach was read. An issue absent from it but seen since may simply be newer than
+    /// the reading, so it is left unjudged rather than called old.
+    /// </param>
+    public static void ApplyCurrentReleases(
+        IEnumerable<SentryIssueItem> issues,
+        IReadOnlyCollection<CurrentRelease> current,
+        IReadOnlyDictionary<string, ReleaseReach> reach,
+        DateTimeOffset? readAt = null)
+    {
+        foreach (SentryIssueItem issue in issues)
+        {
+            List<CurrentRelease> mine =
+                [.. current.Where(c => string.Equals(c.Project, issue.ProjectSlug, StringComparison.OrdinalIgnoreCase))];
+
+            issue.IsReleaseJudged = mine.Count > 0 && mine.All(c => reach.ContainsKey(c.Key));
+            issue.CurrentReleaseUsers24h = 0;
+            issue.CurrentReleaseUsers7d = 0;
+            issue.CurrentReleasesHit = "";
+            issue.NewestBuildMadeAt = null;
+            Dictionary<string, (int Day, int Week)> byRelease = [];
+            issue.ReachByRelease = byRelease;
+            if (!issue.IsReleaseJudged) continue;
+
+            List<string> hit = [];
+            foreach (CurrentRelease release in mine)
+            {
+                ReleaseReach r = reach[release.Key];
+                int week = r.Week.GetValueOrDefault(issue.Id);
+                if (week == 0) continue;
+
+                // One person is on one platform at a time, so the platforms add up.
+                issue.CurrentReleaseUsers24h += r.Day.GetValueOrDefault(issue.Id);
+                issue.CurrentReleaseUsers7d += week;
+                byRelease[release.Key] = (r.Day.GetValueOrDefault(issue.Id), week);
+                if (release.Created is { } made && (issue.NewestBuildMadeAt is null || made > issue.NewestBuildMadeAt))
+                    issue.NewestBuildMadeAt = made;
+                hit.Add(release.Label);
+            }
+
+            issue.CurrentReleasesHit = string.Join(", ", hit);
+            if (hit.Count == 0 && readAt is { } read && issue.LastSeen > read) issue.IsReleaseJudged = false;
+        }
+    }
+
+    /// <summary>
+    /// Points each issue at an older unresolved one in its project with the same title. Sentry
+    /// sometimes files a crash it has seen before under a new id after a change in its stack,
+    /// which moves the culprit too, so only the title is compared. The new one then reads as new
+    /// and unowned while the old one holds the notes and the fix. It is a hint, not a merge: the
+    /// title can match for different causes.
+    /// </summary>
+    /// <remarks>
+    /// Only an older one someone is on is named, the newest such: that is where the notes and the
+    /// fix are, and the case worth the hint, a crash reading as new and unowned while its fix is
+    /// on its way. Generic titles such as an ANR are shared by many unrelated issues, and naming
+    /// an older one nobody is on would put a guess on most cards for nothing to act on. Run it
+    /// after the fix states are settled.
+    /// </remarks>
+    public static void LinkRegroupings(IEnumerable<SentryIssueItem> issues)
+    {
+        foreach (var group in issues.GroupBy(i => (i.ProjectSlug.ToLowerInvariant(), i.Title)))
+        {
+            List<SentryIssueItem> byAge = [.. group.OrderBy(i => i.FirstSeen)];
+            for (int n = 0; n < byAge.Count; n++)
+            {
+                List<SentryIssueItem> older = byAge.Take(n).ToList();
+                byAge[n].SameAs = older.LastOrDefault(i => i.FixState != FixState.Unowned);
+            }
+        }
+    }
+
+    /// <summary>Most people reached first, now or over all time.</summary>
+    /// <remarks>
+    /// Now is the shipped app: people on the current release today, then this week, then the
+    /// fortnight, so a crash that was mostly fixed long ago drops down and one taking off this
+    /// morning comes up. An issue that could not be judged against a release is ranked by its
+    /// fortnight's daily and weekly average instead (see <see cref="SentryIssueItem.NowDailyReach"/>).
+    /// All time says how much a long-running crash has cost. The other count breaks a tie, then events.
     /// </remarks>
     public static IEnumerable<SentryIssueItem> Ranked(IEnumerable<SentryIssueItem> issues, bool allTime) =>
         allTime
             ? issues.OrderByDescending(i => i.UserCount)
                 .ThenByDescending(i => i.RecentUserCount)
                 .ThenByDescending(i => i.EventCount)
-            : issues.OrderByDescending(i => i.RecentUserCount)
+            : issues.OrderByDescending(i => i.NowDailyReach)
+                .ThenByDescending(i => i.NowWeeklyReach)
+                .ThenByDescending(i => i.RecentUserCount)
                 .ThenByDescending(i => i.UserCount)
                 .ThenByDescending(i => i.RecentEventCount);
 
     public void Reset()
     {
         _releases.Clear();
+        _current = [];
+        _reach = [];
+        _health = [];
+        _toDate = [];
+        _previousAtSameAge = [];
+        PublishCurrentReleases();
+        _currentReadAt = DateTimeOffset.MinValue;
     }
 
     public StatusParts GetStatusParts(SentrySnapshot snapshot)

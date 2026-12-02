@@ -63,13 +63,19 @@ public static partial class RouteName
     /// </remarks>
     /// <param name="window">How far back, as a KQL timespan.</param>
     /// <param name="role">The resource's role filter, with its leading space, or empty.</param>
-    public static string Requests(string window, string role) => $"""
+    public static string Requests(string window, string role) => RequestsWhere($"timestamp > ago({window})", role);
+
+    /// <summary>
+    /// <see cref="Requests"/> over any span: <paramref name="time"/> is the KQL condition on
+    /// timestamp, e.g. a between(...) around a deploy.
+    /// </summary>
+    public static string RequestsWhere(string time, string role) => $"""
         requests
-        | where timestamp > ago({window}){role}
+        | where {time}{role}
         | extend key = {Key("name")}, pathKey = iff({Unrouted}, {PathKey}, "")
         | lookup kind=leftouter (
               requests
-              | where timestamp > ago({window}){role}
+              | where {time}{role}
               | where not({Unrouted})
               | extend pathKey = {PathKey}
               | where isnotempty(pathKey)

@@ -22,7 +22,7 @@ public static class Investigation
     /// <summary>Beyond this a result is summary enough for a person to take over.</summary>
     private const int MaxRows = 40;
 
-    /// <summary>Long enough for an exception message to be recognised, short enough to scan.</summary>
+    /// <summary>Long enough for an exception message to be recognized, short enough to scan.</summary>
     private const int MaxCellLength = 160;
 
     /// <summary>

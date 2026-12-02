@@ -1,4 +1,5 @@
 using System;
+using Huginn.Models;
 
 namespace Huginn.Services;
 
@@ -13,5 +14,10 @@ public interface IBadgeService : IDisposable
     /// </summary>
     bool Initialize(IntPtr nativeHandle);
 
-    void SetBadge(int count);
+    /// <param name="count">Items waiting on the user, shown as a number. Zero shows none.</param>
+    /// <param name="level">
+    /// How the shipped app is doing. Red and amber color the badge even with nothing counted, so
+    /// a release going bad is visible on the taskbar without opening the window.
+    /// </param>
+    void SetBadge(int count, HealthLevel level = HealthLevel.Green);
 }

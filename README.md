@@ -29,7 +29,21 @@ Built on [Avalonia](https://avaloniaui.net/) and .NET 10.
   on purpose and which are never ranked against a crash. Every card gives
   both reaches, e.g. "1,353 users since Apr 13 · 308 in 14d", plus a
   sparkline of the last 24 hours and a phrase for its shape, so a constant
-  drip reads differently from a single burst.
+  drip reads differently from a single burst. Ranked now, the list puts the crashes reaching
+  most people on the current releases first and folds away those only older
+  releases have.
+- **Now strip**: one line per current release and one for the server, worst
+  first, under a single word: all clear, watch or act now. The current
+  release of each app and platform is the newest one Sentry has seen this
+  week, judged by its crash-free share against the previous release at the
+  same age, the people crashing per day, and its worst crash. Red means bad
+  and nobody on it: a crash someone has, or whose fix is merged, is amber. The
+  server line names the newest deploy tag, and a failure that started after
+  it is red. Turning red raises a toast, and the taskbar badge takes the color.
+- **Fix status from notes**: a crash whose Sentry notes name a pull request
+  in Azure DevOps' own syntax, `!123`, reads as in progress, fixed but not
+  released, or released, once the merge is on the branch releases ship from.
+  One released and still crashing on the current release says so.
 - **Service monitoring** (Azure Application Insights): failing routes, slow
   routes at the 95th percentile, failing dependencies, exceptions thrown
   outside any failed request, and resources that have gone silent. Ordered by severity rather than raw magnitude, and
@@ -43,10 +57,12 @@ Built on [Avalonia](https://avaloniaui.net/) and .NET 10.
 - **Honest empty panes**: every pane says when it was last checked, and a
   pane whose source cannot answer says so instead of looking calm. An empty
   list from a broken source is the one thing a monitor must not get wrong.
-- **Desktop notifications**: one per source per check, summarised. Ten new
+- **Desktop notifications**: one per source per check, summarized. Ten new
   items produce one toast naming the count and what is in it, not ten toasts.
 - **Taskbar / dock badge**: count of items needing attention, with
-  acknowledged and approved items excluded.
+  acknowledged and approved items excluded. Red is kept for a release or the
+  server needing action and amber for one to watch; on macOS, where the dock
+  draws every badge red, a "!" marks the first.
 - **Launch at login**: Windows registry `Run` key on Windows, LaunchAgent on
   macOS.
 - **Auto-update** via [Velopack](https://velopack.io) against GitHub
@@ -108,8 +124,8 @@ the macOS Keychain, never in a settings file.
 
 ### Sentry
 
-1. **Organization**: your Sentry organisation slug.
-2. **Region URL**: EU-resident organisations answer on a regional host rather
+1. **Organization**: your Sentry organization slug.
+2. **Region URL**: EU-resident organizations answer on a regional host rather
    than `sentry.io`; the org settings page shows which region yours is in.
 3. **Auth token**: click "Open the auth tokens page ↗". Read scopes are
    enough: `org:read`, `project:read`, `event:read`.

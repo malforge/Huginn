@@ -102,7 +102,7 @@ public sealed class McpServerTests : IDisposable
     }
 
     [Fact]
-    public void A_subject_spelled_exactly_as_given_is_that_finding_beside_one_differing_only_in_case()
+    public async Task A_subject_spelled_exactly_as_given_is_that_finding_beside_one_differing_only_in_case()
     {
         WriteSnapshot(Finding("POST /v2/Customers"), Finding("POST /v2/customers"));
         using CancellationTokenSource stop = new(TimeSpan.FromSeconds(10));
@@ -112,11 +112,11 @@ public sealed class McpServerTests : IDisposable
             new JsonObject { ["subject"] = "POST /v2/customers", ["waitSeconds"] = 5 });
 
         Assert.Equal("answered POST /v2/customers", answer);
-        app.Wait(stop.Token);
+        await app.WaitAsync(stop.Token);
     }
 
     [Fact]
-    public void A_route_is_found_by_any_spelling_of_it()
+    public async Task A_route_is_found_by_any_spelling_of_it()
     {
         WriteSnapshot(Finding("POST /v2/Customers"));
         using CancellationTokenSource stop = new(TimeSpan.FromSeconds(10));
@@ -126,7 +126,7 @@ public sealed class McpServerTests : IDisposable
             new JsonObject { ["subject"] = "post /v2/customers/", ["waitSeconds"] = 5 });
 
         Assert.Equal("answered POST /v2/Customers", answer);
-        app.Wait(stop.Token);
+        await app.WaitAsync(stop.Token);
     }
 
     [Fact]
@@ -143,7 +143,7 @@ public sealed class McpServerTests : IDisposable
     }
 
     [Fact]
-    public void Agents_asking_at_the_same_time_each_get_their_own_answer()
+    public async Task Agents_asking_at_the_same_time_each_get_their_own_answer()
     {
         WriteSnapshot(Finding("GET /v2/Orders/{id}"), Finding("GET /v2/Invoices/{id}"));
         using CancellationTokenSource stop = new(TimeSpan.FromSeconds(15));
@@ -154,13 +154,13 @@ public sealed class McpServerTests : IDisposable
         Task<string> invoices = Task.Run(() => Call("huginn_investigate",
             new JsonObject { ["subject"] = "GET /v2/Invoices/{id}", ["waitSeconds"] = 10 }));
 
-        Assert.Equal("about GET /v2/Orders/{id}", orders.Result);
-        Assert.Equal("about GET /v2/Invoices/{id}", invoices.Result);
-        app.Wait(stop.Token);
+        Assert.Equal("about GET /v2/Orders/{id}", await orders);
+        Assert.Equal("about GET /v2/Invoices/{id}", await invoices);
+        await app.WaitAsync(stop.Token);
     }
 
     [Fact]
-    public void A_question_huginn_took_but_has_not_answered_yet_is_collected_by_asking_again()
+    public async Task A_question_huginn_took_but_has_not_answered_yet_is_collected_by_asking_again()
     {
         WriteSnapshot(Finding("GET /v2/Orders/{id}"));
         using CancellationTokenSource stop = new(TimeSpan.FromSeconds(10));
@@ -171,7 +171,7 @@ public sealed class McpServerTests : IDisposable
 
         Assert.Contains("still running", answer);
         Assert.Contains("again", answer);
-        app.Wait(stop.Token);
+        await app.WaitAsync(stop.Token);
     }
 
     [Fact]

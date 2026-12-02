@@ -21,6 +21,15 @@ public sealed class AgentSnapshot
 
     public List<AgentBuild> Builds { get; set; } = [];
 
+    /// <summary>
+    /// How the shipped app is doing, the first thing to read. Absent until Huginn has judged a
+    /// current release.
+    /// </summary>
+    public AgentHealth? Health { get; set; }
+
+    /// <summary>The release each watched project is on now, per platform, which crashes are judged against.</summary>
+    public List<AgentRelease> CurrentReleases { get; set; } = [];
+
     public List<AgentCrash> Crashes { get; set; } = [];
 
     public List<AgentFinding> Services { get; set; } = [];

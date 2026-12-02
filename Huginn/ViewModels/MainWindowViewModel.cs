@@ -52,8 +52,65 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     /// <summary>The biggest crashes not already raised, by whichever ranking is chosen.</summary>
     public ObservableCollection<SentryIssueItem> TopCrashes { get; } = [];
 
+    /// <summary>
+    /// Crashes no current release has had this week, ranked like the rest. Kept, because an old
+    /// install still crashing is a person still crashing, but below and folded away, because
+    /// the shipped app no longer does it.
+    /// </summary>
+    public ObservableCollection<SentryIssueItem> OlderReleaseCrashes { get; } = [];
+
+    public string OlderReleaseCrashesHeading =>
+        $"ONLY ON OLDER RELEASES THIS WEEK · {OlderReleaseCrashes.Count}";
+
     /// <summary>The biggest warning and info issues, kept apart so they never outrank a crash.</summary>
     public ObservableCollection<SentryIssueItem> TopReports { get; } = [];
+
+    /// <summary>Each current release judged, worst first: the "now" strip at the top of the window.</summary>
+    public ObservableCollection<ReleaseTile> ReleaseTiles { get; } = [];
+
+    /// <summary>The server judged against its newest deploy. Null until Application Insights has been read.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasServerTile))]
+    private ServerTile? _serverTile;
+
+    public bool HasServerTile => ServerTile is not null;
+
+    /// <summary>The worst level across the strip, which also colors the taskbar badge.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OverallLabel))]
+    [NotifyPropertyChangedFor(nameof(IsOverallRed))]
+    [NotifyPropertyChangedFor(nameof(IsOverallAmber))]
+    private HealthLevel _overallLevel;
+
+    /// <summary>Why the strip is the color it is, in one phrase.</summary>
+    [ObservableProperty] private string _overallDetail = "Reading the current releases…";
+
+    public string OverallLabel => OverallLevel switch
+    {
+        HealthLevel.Red => "ACT NOW",
+        HealthLevel.Amber => "WATCH",
+        _ => "ALL CLEAR",
+    };
+
+    /// <summary>
+    /// Height the strip's lines take before they arrive: as many as it last showed. They come in
+    /// after the first polls, and without it everything below would move down when they do.
+    /// </summary>
+    [ObservableProperty] private double _nowStripLinesHeight;
+
+    /// <summary>One line of the strip, at its font size and padding.</summary>
+    private const double NowStripLineHeight = 18;
+
+    public bool IsOverallRed => OverallLevel == HealthLevel.Red;
+
+    public bool IsOverallAmber => OverallLevel == HealthLevel.Amber;
+
+    /// <summary>
+    /// The level last judged, so a toast goes out on turning red rather than on every poll while
+    /// red. Null until the first judgement, which the strip shows without a toast, the way the
+    /// first poll of a source takes a baseline rather than announcing it.
+    /// </summary>
+    private HealthLevel? _announcedLevel;
     public ObservableCollection<SourceSummary> CrashSummaries { get; } = [];
 
     public ObservableCollection<ServiceFinding> ServiceActions { get; } = [];
@@ -117,7 +174,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     /// <summary>What the top list is ranked by, in words, so "top" never has to be guessed.</summary>
     private string RankedBy => RankCrashesByAllTime
         ? "most users since first seen"
-        : $"most users in the last {SentryIssueItem.RecentWindow}";
+        : _hasReleaseLens
+            ? "most users on the current release"
+            : $"most users in the last {SentryIssueItem.RecentWindow}";
+
+    /// <summary>At least one issue was judged against a current release, so "now" means the shipped app.</summary>
+    private bool _hasReleaseLens;
 
     public string TopCrashesHeading => $"CRASHES WITH THE {RankedBy.ToUpperInvariant()}";
 
@@ -237,6 +299,28 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private string _project = "";
     [ObservableProperty] private string _pat = "";
     [ObservableProperty] private string _sentryOrganization = "";
+
+    /// <summary>The branch releases ship from, which decides when a merged fix counts as released.</summary>
+    [ObservableProperty] private string _sentryReleasedBranch = "";
+
+    /// <summary>The Sentry environment the shipped app reports as, or empty for all.</summary>
+    [ObservableProperty] private string _sentryEnvironment = "";
+
+    /// <summary>"None", then the days of the week, for the cut day picker.</summary>
+    public IReadOnlyList<string> CutDayChoices { get; } =
+        ["None", .. Enum.GetValues<DayOfWeek>().Skip(1).Append(DayOfWeek.Sunday).Select(d => d.ToString())];
+
+    /// <summary>The day releases are cut on, as picked, or "None".</summary>
+    [ObservableProperty] private string _selectedCutDay = "None";
+
+    /// <summary>The repository whose tags mark a server deploy.</summary>
+    [ObservableProperty] private string _deployRepository = "";
+
+    /// <summary>The deploy tag prefixes, comma separated as typed.</summary>
+    [ObservableProperty] private string _deployTagPrefixesText = "";
+
+    /// <summary>Result codes that mean the caller gave up, comma separated as typed.</summary>
+    [ObservableProperty] private string _callerGaveUpCodesText = "";
     [ObservableProperty] private string _sentryRegionUrl = "";
     [ObservableProperty] private string _sentryToken = "";
     [ObservableProperty] private string _appInsightsTenantId = "";
@@ -275,10 +359,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _adoEnabled;
 
     /// <inheritdoc cref="AdoEnabled"/>
-    [ObservableProperty] private bool _sentryEnabled;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNowStripVisible))]
+    private bool _sentryEnabled;
 
     /// <inheritdoc cref="AdoEnabled"/>
-    [ObservableProperty] private bool _appInsightsEnabled;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNowStripVisible))]
+    private bool _appInsightsEnabled;
 
     /// <summary>Panes for the sources in use. A source turned off has nothing to show.</summary>
     public int VisiblePaneCount => (AdoEnabled ? 1 : 0) + (SentryEnabled ? 1 : 0) + (AppInsightsEnabled ? 1 : 0);
@@ -373,6 +461,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         Project = _settings.Project;
         Pat = _settings.GetPat() ?? "";
         SentryOrganization = _settings.SentryOrganization;
+        SentryReleasedBranch = _settings.SentryReleasedBranch;
+        DeployRepository = _settings.DeployRepository;
+        SelectedCutDay = _settings.SentryReleaseCutDay?.ToString() ?? "None";
+        SentryEnvironment = _settings.SentryEnvironment;
+        DeployTagPrefixesText = string.Join(", ", _settings.DeployTagPrefixes);
+        CallerGaveUpCodesText = string.Join(", ", _settings.CallerGaveUpCodes);
         SentryRegionUrl = _settings.SentryRegionUrl;
         AppInsightsTenantId = _settings.AppInsightsTenantId;
         AppInsightsClientId = _settings.AppInsightsClientId;
@@ -684,6 +778,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         _lastSentryIssues = [];
         _sentryLastPolled = null;
+        _sentryEnriched = false;
         RebuildSentryList();
 
         // Without a check time the first poll after turning it back on takes a baseline, rather
@@ -777,7 +872,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (!_settings.HasSentryCredentials
             && (string.IsNullOrWhiteSpace(SentryOrganization) || string.IsNullOrWhiteSpace(SentryToken)))
         {
-            SentryProjectPickerStatus = "Enter the organisation and token first";
+            SentryProjectPickerStatus = "Enter the organization and token first";
             return;
         }
 
@@ -858,8 +953,23 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             ? []
             : ranked.Where(i => !i.IsFlagged && !i.IsMuted && !i.IsSetAside);
 
-        Sync(TopCrashes, listed.Where(i => i.IsCrash).Take(TopCrashCount));
+        bool lens = _lastSentryIssues.Any(i => i.IsReleaseJudged);
+        if (lens != _hasReleaseLens)
+        {
+            _hasReleaseLens = lens;
+            OnPropertyChanged(nameof(TopCrashesHeading));
+            OnPropertyChanged(nameof(TopReportsHeading));
+        }
+
+        // Now is the shipped app, so what only older releases have is folded away under it. All
+        // time is what a crash has cost, old installs included, so it lists everything.
+        bool foldOld = !RankCrashesByAllTime;
+        Sync(TopCrashes, listed.Where(i => i.IsCrash && !(foldOld && i.IsOldInstallsOnly)).Take(TopCrashCount));
+        Sync(OlderReleaseCrashes, foldOld ? listed.Where(i => i.IsCrash && i.IsOldInstallsOnly) : []);
+        OnPropertyChanged(nameof(OlderReleaseCrashesHeading));
         Sync(TopReports, listed.Where(i => !i.IsCrash).Take(TopReportCount));
+
+        RebuildReleaseTiles();
 
         Summarise(CrashSummaries, _lastSentryIssues
             .GroupBy(i => i.ProjectSlug)
@@ -1002,7 +1112,17 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         OpenUrl(finding.PortalUrl, AppInsightsStatus);
     }
 
-    /// <summary>Opens the finding the explainer is holding, honouring its "do not show again".</summary>
+    /// <summary>Opens the server tile's worst failure, the way opening its card would.</summary>
+    [RelayCommand]
+    private void OpenServerTile()
+    {
+        if (ServerTile?.Worst is { } worst) OpenServiceFinding(worst);
+    }
+
+    /// <summary>The strip shows while either source it judges is on.</summary>
+    public bool IsNowStripVisible => SentryEnabled || AppInsightsEnabled;
+
+    /// <summary>Opens the finding the explainer is holding, honoring its "do not show again".</summary>
     [RelayCommand]
     private void ConfirmPortalHint()
     {
@@ -1162,7 +1282,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             _lastFindings,
             _lastSuppressed,
             UnreadableResources,
-            _settings.GetWebBaseUrl()));
+            _settings.GetWebBaseUrl(),
+            _poller?.SentryCurrentReleases ?? [],
+            _poller?.SentryCurrentReleaseHealth,
+            ReleaseTiles.Count == 0 && ServerTile is null
+                ? null
+                : SnapshotBuilder.Health(ReleaseTiles, ServerTile, OverallLevel, OverallDetail)));
     }
 
     private void RebuildServiceGroups()
@@ -1191,6 +1316,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                           g.Count(), 0, g.Count(f => f.IsMuted), DescribeKinds(g))));
 
         // As for crashes: a mute, a dismiss or an ignore rule changes what the pane says.
+        RebuildReleaseTiles();
         RefreshPaneStatuses();
     }
 
@@ -1377,6 +1503,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _settings.WatchedSentryProjects = AvailableSentryProjects
             .Where(p => p.IsSelected).Select(p => p.Slug).ToList();
         _settings.Save();
+        _poller?.InvalidateSentryReleases();
 
         SentryStatus.Set(
             _settings.IsSentryConfigured ? ConnectionState.Connected : ConnectionState.NotConfigured,
@@ -1745,6 +1872,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         _settings.SentryOrganization = SentryOrganization.Trim();
         _settings.SentryRegionUrl = SentryRegionUrl.Trim();
+        _settings.SentryReleasedBranch = SentryReleasedBranch.Trim();
+        _settings.SentryReleaseCutDay = Enum.TryParse(SelectedCutDay, out DayOfWeek cut) ? cut : null;
+        if (_settings.SentryEnvironment != SentryEnvironment.Trim())
+        {
+            _settings.SentryEnvironment = SentryEnvironment.Trim();
+            _poller?.InvalidateSentryReleases();
+        }
         if (!string.IsNullOrWhiteSpace(SentryToken)) _settings.SetSentryToken(SentryToken.Trim());
         _settings.Save();
     }
@@ -1753,6 +1887,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         _settings.AppInsightsTenantId = AppInsightsTenantId.Trim();
         _settings.AppInsightsClientId = AppInsightsClientId.Trim();
+        _settings.DeployRepository = DeployRepository.Trim();
+        _settings.DeployTagPrefixes = [.. DeployTagPrefixesText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+        _settings.CallerGaveUpCodes =
+        [
+            .. CallerGaveUpCodesText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(c => int.TryParse(c, out int code) ? code : (int?)null)
+                .OfType<int>(),
+        ];
         if (SelectedWindow is not null) _settings.AppInsightsWindowMinutes = SelectedWindow.Minutes;
         _settings.Save();
     }
@@ -2113,7 +2255,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         var org = Organization?.Trim();
         if (string.IsNullOrWhiteSpace(org))
         {
-            // The URL is organisation scoped, so there is nowhere to go until it is filled in.
+            // The URL is organization scoped, so there is nowhere to go until it is filled in.
             AdoStatus.Set(ConnectionState.NotConfigured, "Enter the Organization first");
             return;
         }
@@ -2215,7 +2357,95 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void UpdateBadge() => _badge?.SetBadge(AdoAttentionCount());
+    private void UpdateBadge() => _badge?.SetBadge(AdoAttentionCount(), OverallLevel);
+
+    /// <summary>
+    /// Judges each current release against its sessions, its previous release and its crashes,
+    /// then settles the strip, the badge, and a toast when the whole turns red.
+    /// </summary>
+    /// <summary>The issues on screen carry their release reach and fix states, so releases can be judged on them.</summary>
+    private bool _sentryEnriched;
+
+    private void RebuildReleaseTiles()
+    {
+        if (_poller is null) return;
+
+
+        // Unenriched issues have no reach on any release, so judging them would call every
+        // release green until enrichment lands. The release lines keep what they showed; the
+        // server line is judged regardless.
+        List<ReleaseTile> tiles = SentryEnabled && !_sentryEnriched && _sentryLastPolled != default
+            ? [.. ReleaseTiles]
+            :
+        [
+            .. (SentryEnabled ? _poller.SentryCurrentReleases : [])
+                .Select(r => HealthJudge.Judge(
+                    r,
+                    _poller.SentryCurrentReleaseHealth.GetValueOrDefault(r.Release),
+                    _poller.SentryCurrentReleaseHealthToDate.GetValueOrDefault(r.Release),
+                    _poller.SentryPreviousReleaseHealth.GetValueOrDefault(r.Release),
+                    _lastSentryIssues,
+                    [.. _poller.SentryCurrentReleases.Where(o => o.Release == r.Release && o.Key != r.Key)]))
+                .OrderByDescending(t => t.Level)
+                .ThenByDescending(t => t.Release.Users),
+        ];
+
+        Sync(ReleaseTiles, tiles);
+
+        ServerTile = AppInsightsEnabled && _serviceLastPolled != default
+            ? ServerJudge.Judge(_poller.LatestDeploy, _lastFindings, DateTimeOffset.UtcNow)
+            : null;
+
+        List<(HealthLevel Level, IEnumerable<string> Reasons)> judged =
+        [
+            .. tiles.Select(t => (t.Level, t.Reasons.Select(why => $"{t.Release.Label}: {why}"))),
+            .. ServerTile is null ? [] : new[] { (ServerTile.Level, ServerTile.Reasons.Select(why => $"Server: {why}")) },
+        ];
+
+        OverallLevel = HealthJudge.Overall(judged.Select(j => j.Level));
+        List<string> reasons = [.. judged.Where(j => j.Level == OverallLevel && j.Level != HealthLevel.Green).SelectMany(j => j.Reasons)];
+        OverallDetail = judged.Count == 0
+            ? _sentryLastPolled == default ? "Reading the current releases…" : "No current release known"
+            : reasons.Count == 0
+                ? "Nothing on the current releases or the server needs you"
+                : reasons.Count == 1 ? reasons[0] : $"{reasons[0]} (+{reasons.Count - 1} more)";
+
+        // The baseline is the first judgement with every source in, since the sources arrive
+        // one at a time and a level from only the first is not what the app was in at launch.
+        // A source that failed has reported too: it is not coming, and waiting for it would
+        // leave the other one never announcing.
+        static bool Reported(bool enabled, DateTimeOffset? polled, ConnectionStatus status) =>
+            !enabled || polled is not null || status.State is ConnectionState.AuthFailed or ConnectionState.Error;
+
+        bool everyone = Reported(SentryEnabled, _sentryEnriched ? _sentryLastPolled : null, SentryStatus)
+                        && Reported(AppInsightsEnabled, _serviceLastPolled, AppInsightsStatus);
+
+        if (everyone && judged.Count > 0 && OverallLevel == HealthLevel.Red
+            && _announcedLevel is { } before && before != HealthLevel.Red)
+        {
+            ReleaseTile? release = tiles.FirstOrDefault(t => t.Level == HealthLevel.Red);
+            if (release is not null)
+                _notifications.ShowSummary(
+                    "The shipped app needs acting on", release.Release.Label,
+                    string.Join("; ", release.Reasons), release.Worst?.Permalink ?? "");
+            else if (ServerTile is { } server)
+                _notifications.ShowSummary(
+                    "The server needs acting on", server.Worst?.Subject ?? "Server",
+                    string.Join("; ", server.Reasons), server.Worst?.PortalUrl ?? "");
+        }
+        if (everyone && judged.Count > 0) _announcedLevel = OverallLevel;
+
+        // Remembered once every source is in, so a launch reserves what the strip will hold.
+        int lines = judged.Count;
+        if (everyone && lines != _settings.NowStripLines)
+        {
+            _settings.NowStripLines = lines;
+            _settings.Save();
+        }
+        NowStripLinesHeight = Math.Max(lines, everyone ? 0 : _settings.NowStripLines) * NowStripLineHeight;
+
+        UpdateBadge();
+    }
 
     /// <summary>Pull requests and builds waiting on the user: what the badge counts.</summary>
     private int AdoAttentionCount()
@@ -2367,11 +2597,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 : ConnectionState.Error,
             msg));
 
-    private void OnSentryPolled(List<SentryIssueItem> issues, bool isComplete)
+    private void OnSentryPolled(List<SentryIssueItem> issues, bool isComplete, bool isEnriched)
         => Dispatcher.UIThread.Post(() =>
         {
             if (!SentryEnabled) return;
             _lastSentryIssues = issues;
+            _sentryEnriched = isEnriched;
             _sentryLastPolled = DateTimeOffset.Now;
             RebuildSentryList();
 

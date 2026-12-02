@@ -1,4 +1,5 @@
 using System;
+using Huginn.Models;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
@@ -99,7 +100,7 @@ public static class PlatformFactory
     private sealed class NullBadgeService : IBadgeService
     {
         public bool Initialize(IntPtr nativeHandle) => false;
-        public void SetBadge(int count) { }
+        public void SetBadge(int count, HealthLevel level = HealthLevel.Green) { }
         public void Dispose() { }
     }
 

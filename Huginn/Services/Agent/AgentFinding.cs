@@ -21,6 +21,21 @@ public sealed class AgentFinding
     /// </summary>
     public string Context { get; set; } = "";
 
+    /// <summary>
+    /// Who a failing route fails for, e.g. "old app versions only · iOS, Android". Empty for
+    /// other kinds. A missing app version is unknown, not old.
+    /// </summary>
+    public string Audience { get; set; } = "";
+
+    /// <summary>Only app versions older than the current releases call it this way.</summary>
+    public bool OldInstallsOnly { get; set; }
+
+    /// <summary>Every failure was the caller giving up (e.g. 499), the client's doing rather than the server's.</summary>
+    public bool CallerGaveUp { get; set; }
+
+    /// <summary>When it first failed in the window. Absent where not known.</summary>
+    public System.DateTimeOffset? FirstFailed { get; set; }
+
     /// <summary>Size in the unit of its kind: percent, milliseconds or a failure count.</summary>
     public double Magnitude { get; set; }
 

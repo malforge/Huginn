@@ -24,6 +24,7 @@ public sealed class PollingService : IDisposable
     private readonly PrMonitor _prMonitor = new();
     private readonly BuildMonitor _buildMonitor = new();
     private readonly SentryMonitor _sentryMonitor = new();
+    private readonly FixResolver _fixResolver = new();
     private SentryApiClient? _sentry;
     private readonly AppInsightsMonitor _appInsightsMonitor = new();
     private readonly SemaphoreSlim _pollLock = new(1, 1);
@@ -126,6 +127,10 @@ public sealed class PollingService : IDisposable
         _prMonitor.Reset();
         _buildMonitor.Reset();
         _sentryMonitor.Reset();
+        _fixResolver.Reset();
+        _sentryEnrichedPosted = false;
+        LatestDeploy = null;
+        _deployReadFor = "";
         _appInsightsMonitor.Reset();
     }
 
@@ -148,7 +153,75 @@ public sealed class PollingService : IDisposable
 
     public event Action<string>? SentryFailed;
     /// <summary>The issues, and whether that is every one of them or only as many as a poll reads.</summary>
-    public event Action<List<SentryIssueItem>, bool>? SentryPolled;
+    /// <summary>
+    /// A Sentry poll's issues, whether the list is complete, and whether they are enriched with
+    /// versions, release reach and fix states. An unenriched list is posted only until the first
+    /// enriched one, so the window has something to show, and as copies the poll then leaves alone.
+    /// </summary>
+    public event Action<List<SentryIssueItem>, bool, bool>? SentryPolled;
+
+    /// <summary>An enriched list has been posted since connecting, so a poll's first pass is no longer needed.</summary>
+    private bool _sentryEnrichedPosted;
+
+    /// <summary>The newest server deploy, from its tag. Null until read, or when none is configured.</summary>
+    public Deploy? LatestDeploy { get; private set; }
+
+    private DateTimeOffset _deployReadAt = DateTimeOffset.MinValue;
+
+    /// <summary>The repository and prefixes the reading was taken under, so a change of either reads again.</summary>
+    private string _deployReadFor = "";
+
+    /// <summary>How long the deploy reading stays good. Deploys come a few times a week.</summary>
+    private static readonly TimeSpan DeployLifetime = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// Reads the newest deploy tag, on Azure DevOps' beat. A failure keeps the last reading,
+    /// since the deploy it names is still the newest one known.
+    /// </summary>
+    private async Task ReadDeployAsync(CancellationToken ct)
+    {
+        if (_client is null || _settings.DeployRepository.Length == 0 || _settings.DeployTagPrefixes.Count == 0)
+        {
+            LatestDeploy = null;
+            return;
+        }
+
+        string readFor = _settings.DeployRepository + "|" + string.Join("|", _settings.DeployTagPrefixes);
+        if (readFor != _deployReadFor)
+        {
+            LatestDeploy = null;
+            _deployReadAt = DateTimeOffset.MinValue;
+            _deployReadFor = readFor;
+        }
+
+        if (DateTimeOffset.UtcNow - _deployReadAt < DeployLifetime) return;
+
+        try
+        {
+            // None found under these settings is an answer too: no deploy is known.
+            LatestDeploy = await _client.GetNewestTagAsync(_settings.DeployRepository, _settings.DeployTagPrefixes, ct);
+            _deployReadAt = DateTimeOffset.UtcNow;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Error($"Could not read the newest deploy tag, keeping {LatestDeploy?.Tag ?? "none"}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Reads Sentry's current releases again on the next poll.</summary>
+    public void InvalidateSentryReleases() => _sentryMonitor.InvalidateCurrentReleases();
+
+    /// <summary>The newest release per watched Sentry project and platform, as last read.</summary>
+    public IReadOnlyList<CurrentRelease> SentryCurrentReleases => _sentryMonitor.CurrentReleases;
+
+    /// <summary>Sessions on each current release over the last day, by release name.</summary>
+    public IReadOnlyDictionary<string, ReleaseHealth> SentryCurrentReleaseHealth => _sentryMonitor.CurrentReleaseHealth;
+
+    /// <summary>Sessions on each current release since it was made, by release name.</summary>
+    public IReadOnlyDictionary<string, ReleaseHealth> SentryCurrentReleaseHealthToDate => _sentryMonitor.CurrentReleaseHealthToDate;
+
+    /// <summary>Each current release's previous release at the same age, keyed by the current release.</summary>
+    public IReadOnlyDictionary<string, ReleaseHealth> SentryPreviousReleaseHealth => _sentryMonitor.PreviousReleaseHealthAtSameAge;
     public event Action<List<ServiceFinding>>? NewServiceFindingsDetected;
     public event Action<string>? AppInsightsFailed;
     public event Action<List<ServiceFinding>>? AppInsightsPolled;
@@ -224,7 +297,17 @@ public sealed class PollingService : IDisposable
                 })
                 .ToList();
 
-            var snapshot = await _appInsightsMonitor.PollAsync(client, components, _settings, ct);
+            // Whatever Sentry last read. Before it has read anything this is empty, and the
+            // findings then call no version old rather than every version. The previous release
+            // counts too: most people are still on it for days after a ship, and a route broken
+            // for them is broken for most callers.
+            IReadOnlyCollection<string> versions =
+            [
+                .. _sentryMonitor.CurrentReleases
+                    .SelectMany(r => r.Previous.Length == 0 ? [r.Version] : new[] { r.Version, SentryRelease.Parse(r.Previous).Version })
+                    .Distinct(),
+            ];
+            var snapshot = await _appInsightsMonitor.PollAsync(client, components, _settings, versions, LatestDeploy, ct);
 
             // Nothing readable means the findings below describe nothing. Publishing them would
             // clear the board and read as all clear, so the last known state is kept instead, the
@@ -258,7 +341,14 @@ public sealed class PollingService : IDisposable
 
     private async Task PollAzureDevOpsOnceAsync(CancellationToken ct = default)
     {
-        if (!_settings.AdoEnabled || _client == null || string.IsNullOrEmpty(_myUserId)) return;
+        if (!_settings.AdoEnabled || _client == null || string.IsNullOrEmpty(_myUserId))
+        {
+            // The deploy is read through Azure DevOps, so without it no deploy is known, and it
+            // is read afresh when it is back.
+            LatestDeploy = null;
+            _deployReadFor = "";
+            return;
+        }
         if (!await _pollLock.WaitAsync(0, ct)) return;
 
         try
@@ -311,6 +401,9 @@ public sealed class PollingService : IDisposable
     private async Task<(PrMonitor.PrSnapshot Prs, BuildMonitor.BuildSnapshot Builds)>
         PollAzureDevOpsAsync(CancellationToken ct)
     {
+        // First and on its own, so a failing pull request or build read does not leave the
+        // server line naming an old deploy.
+        await ReadDeployAsync(ct);
         var prs = await _prMonitor.PollAsync(_client!, _myUserId, ct);
         var builds = await _buildMonitor.PollAsync(_client!, _myUserId, _settings, ct);
         return (prs, builds);
@@ -329,17 +422,27 @@ public sealed class PollingService : IDisposable
         {
             var snapshot = await _sentryMonitor.PollAsync(_sentry, _settings, ct);
 
-            // Show the issues straight away. Versions arrive in a second pass because each one
-            // costs a throttled request, and an issue without its version is still worth seeing.
-            SentryPolled?.Invoke(snapshot.Issues, snapshot.IsComplete);
+            // Show the issues straight away the first time, while there is nothing better on
+            // screen. Enrichment then takes many requests and changes these very objects, so the
+            // window is handed copies it can read while that happens. Once an enriched list is
+            // up, a half-made one would only make the strip and the ranking flicker.
+            if (!_sentryEnrichedPosted)
+                SentryPolled?.Invoke([.. snapshot.Issues.Select(i => i.Copy())], snapshot.IsComplete, false);
 
             SentryAlerts alerts = new(snapshot.NewIssues, snapshot.Regressions, snapshot.Escalations);
             if (alerts.Total > 0) SentryAlertsDetected?.Invoke(alerts);
 
+            // The lens first, so the details that follow can go first to the crashes that could
+            // turn the strip red, whose notes decide whether anyone is on them.
+            await _sentryMonitor.EnrichCurrentReleasesAsync(_sentry, _settings, snapshot.Issues, ct);
             await _sentryMonitor.EnrichReleasesAsync(
                 _sentry, _settings.SentryOrganization, snapshot.Issues, ct);
+            await _fixResolver.ResolveAsync(_settings.AdoEnabled ? _client : null, _settings, snapshot.Issues, ct);
+            SentryMonitor.LinkRegroupings(snapshot.Issues);
 
-            SentryPolled?.Invoke(snapshot.Issues, snapshot.IsComplete);
+            _sentryMonitor.PublishCurrentReleases();
+            SentryPolled?.Invoke(snapshot.Issues, snapshot.IsComplete, true);
+            _sentryEnrichedPosted = true;
             _sentryLastPolled = DateTimeOffset.UtcNow;
             return snapshot;
         }

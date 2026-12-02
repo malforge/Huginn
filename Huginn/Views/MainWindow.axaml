@@ -78,9 +78,17 @@
             <Setter Property="CornerRadius" Value="6"/>
             <Setter Property="Padding" Value="12"/>
         </Style>
+        <!-- Health levels, the same three the taskbar badge uses: red is kept for "bad and
+             nobody on it", so it is never used for anything else. -->
+        <Style Selector="Border.level"><Setter Property="Background" Value="#FF3FA34D"/></Style>
+        <Style Selector="Border.level.amber"><Setter Property="Background" Value="#FFE08C00"/></Style>
+        <Style Selector="Border.level.red"><Setter Property="Background" Value="#FFCC1111"/></Style>
+        <Style Selector="Ellipse.level"><Setter Property="Fill" Value="#FF3FA34D"/></Style>
+        <Style Selector="Ellipse.level.amber"><Setter Property="Fill" Value="#FFE08C00"/></Style>
+        <Style Selector="Ellipse.level.red"><Setter Property="Fill" Value="#FFCC1111"/></Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="Auto,Auto,*,Auto">
+    <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
 
         <!-- ═══ TOOLBAR ═══ -->
         <Border Grid.Row="0" Padding="12,8" Background="{DynamicResource SystemAltHighColor}">
@@ -122,11 +130,67 @@
             </Grid>
         </Border>
 
+        <!-- ═══ NOW ═══
+             The shipped app at a glance: one line per current release, worst first, and the
+             worst of them as a word. Always holds its place while a source it judges is on,
+             saying it is still reading rather than appearing once it knows, and reserves as many
+             lines as it last showed, so nothing below it moves when they arrive. -->
+        <Border Grid.Row="2" IsVisible="{Binding IsNowStripVisible}"
+                Padding="12,6" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="Auto,*">
+                <Border Grid.Column="0" Classes="level" Classes.amber="{Binding IsOverallAmber}"
+                        Classes.red="{Binding IsOverallRed}" CornerRadius="4"
+                        Padding="10,4" Margin="0,0,12,0" VerticalAlignment="Top" MinWidth="86"
+                        ToolTip.Tip="{Binding OverallDetail}">
+                    <TextBlock Text="{Binding OverallLabel}" FontSize="12" FontWeight="Bold"
+                               Foreground="White" HorizontalAlignment="Center"/>
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Top">
+                    <TextBlock Text="{Binding OverallDetail}" FontSize="12" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"/>
+                    <StackPanel MinHeight="{Binding NowStripLinesHeight}">
+                    <ItemsControl ItemsSource="{Binding ReleaseTiles}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="models:ReleaseTile">
+                                <Button Background="Transparent" BorderThickness="0" Padding="0,1"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                        Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenSentryIssueCommand}"
+                                        CommandParameter="{Binding Worst}"
+                                        ToolTip.Tip="{Binding Tip}">
+                                    <Grid ColumnDefinitions="Auto,*">
+                                        <Ellipse Grid.Column="0" Width="8" Height="8" Margin="0,0,8,0"
+                                                 VerticalAlignment="Center" Classes="level"
+                                                 Classes.amber="{Binding IsAmber}" Classes.red="{Binding IsRed}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Line}" FontSize="12"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Button IsVisible="{Binding HasServerTile}" Background="Transparent" BorderThickness="0"
+                            Padding="0,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Command="{Binding OpenServerTileCommand}"
+                            ToolTip.Tip="{Binding ServerTile.Tip}">
+                        <Grid ColumnDefinitions="Auto,*">
+                            <Ellipse Grid.Column="0" Width="8" Height="8" Margin="0,0,8,0"
+                                     VerticalAlignment="Center" Classes="level"
+                                     Classes.amber="{Binding ServerTile.IsAmber}" Classes.red="{Binding ServerTile.IsRed}"/>
+                            <TextBlock Grid.Column="1" Text="{Binding ServerTile.Line}" FontSize="12"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                    </Button>
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+        </Border>
+
         <!-- ═══ SETTINGS PANEL (toggled) ═══
              A list of sections down the left, one section at a time on the right. The list
              carries each source's state, so a connection that needs attention is visible
              without opening anything. -->
-        <Border Grid.Row="2" IsVisible="{Binding IsSettingsVisible}"
+        <Border Grid.Row="3" IsVisible="{Binding IsSettingsVisible}"
                 ZIndex="10" Background="{DynamicResource SystemRegionColor}">
             <Grid ColumnDefinitions="248,*">
 
@@ -349,7 +413,23 @@
                                     <TextBlock Classes="fieldlabel" Text="Region URL"/>
                                     <TextBox Text="{Binding SentryRegionUrl}" PlaceholderText="https://sentry.io"/>
                                     <TextBlock Classes="pagenote"
-                                               Text="EU-resident organisations answer on https://de.sentry.io. The org settings page shows which region yours is in."/>
+                                               Text="EU-resident organizations answer on https://de.sentry.io. The org settings page shows which region yours is in."/>
+
+                                    <TextBlock Classes="fieldlabel" Text="Branch releases ship from"/>
+                                    <TextBox Text="{Binding SentryReleasedBranch}" PlaceholderText="e.g. release"/>
+                                    <TextBlock Classes="pagenote" TextWrapping="Wrap"
+                                               Text="A crash whose notes name a pull request, as !123, is fixed once it merges and released once the merge is on this branch. Azure DevOps reads the pull request."/>
+
+                                    <TextBlock Classes="fieldlabel" Text="Environment the shipped app reports as"/>
+                                    <TextBox Text="{Binding SentryEnvironment}" PlaceholderText="e.g. production; empty for all"/>
+                                    <TextBlock Classes="pagenote" TextWrapping="Wrap"
+                                               Text="Current releases are picked from this environment, so test builds reporting elsewhere never count as the shipped app."/>
+
+                                    <TextBlock Classes="fieldlabel" Text="Day releases are cut"/>
+                                    <ComboBox ItemsSource="{Binding CutDayChoices}" SelectedItem="{Binding SelectedCutDay}"
+                                              HorizontalAlignment="Stretch"/>
+                                    <TextBlock Classes="pagenote" TextWrapping="Wrap"
+                                               Text="A fix merged but not released says when the next cut is. Leave it at none if releases are not cut on a fixed day."/>
 
                                     <TextBlock Classes="fieldlabel" Text="Auth token"/>
                                     <Border Classes="card">
@@ -465,6 +545,21 @@
                                         <TextBlock Grid.Column="2" Text="{Binding AppInsightsStatus.StateText}" FontSize="12"
                                                    VerticalAlignment="Center" TextWrapping="Wrap" Opacity="0.9"/>
                                     </Grid>
+
+                                    <TextBlock Classes="fieldlabel" Text="Deploy tags" Margin="0,8,0,0"/>
+                                    <Grid ColumnDefinitions="*,8,*">
+                                        <TextBox Grid.Column="0" Text="{Binding DeployRepository}"
+                                                 PlaceholderText="repository, e.g. Server"/>
+                                        <TextBox Grid.Column="2" Text="{Binding DeployTagPrefixesText}"
+                                                 PlaceholderText="prefixes, e.g. deploy/"/>
+                                    </Grid>
+                                    <TextBlock Classes="pagenote" TextWrapping="Wrap"
+                                               Text="The Azure DevOps repository whose tags mark a deploy, and the tag prefixes, comma separated. The newest tag is the live deploy, and a failure that starts after it turns the strip red."/>
+
+                                    <TextBlock Classes="fieldlabel" Text="Codes that mean the caller gave up"/>
+                                    <TextBox Text="{Binding CallerGaveUpCodesText}" PlaceholderText="e.g. 499"/>
+                                    <TextBlock Classes="pagenote" TextWrapping="Wrap"
+                                               Text="Result codes, comma separated, that a client closing the connection leaves. A route failing only with these is the client's doing, so it does not color the strip."/>
 
                                     <Expander Header="Advanced" HorizontalAlignment="Stretch"
                                               HorizontalContentAlignment="Stretch" Margin="0,8,0,0">
@@ -840,7 +935,7 @@
              One pane per concern, side by side when they fit and stacked when not. Each
              scrolls on its own, so a long list in one pane cannot push another off the
              screen. Columns, rows and slivers are set by MainWindow.ArrangePanes. -->
-        <Grid x:Name="PaneHost" Grid.Row="2" IsVisible="{Binding !IsSettingsVisible}">
+        <Grid x:Name="PaneHost" Grid.Row="3" IsVisible="{Binding !IsSettingsVisible}">
                 <!-- Pull requests and builds share a column: neither ever runs to many rows, and the width they give back goes to crashes and services. -->
                 <Panel x:Name="AdoSlot">
                 <Grid x:Name="AdoPane" RowDefinitions="*,Auto">
@@ -1115,9 +1210,9 @@
                                  issues are shown, so nothing beside it moves. -->
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="0"
                                         VerticalAlignment="Center" Margin="0,0,6,0"
-                                        ToolTip.Tip="Rank by people reached in the last 14 days, or since Sentry first saw each issue">
+                                        ToolTip.Tip="Rank by people reached on the current release, then in the last 14 days, or since Sentry first saw each issue">
                                 <ToggleButton FontSize="11" Padding="6,2" CornerRadius="3,0,0,3"
-                                              Content="Last 14 days"
+                                              Content="Now"
                                               IsChecked="{Binding RankCrashesByRecent}"/>
                                 <ToggleButton FontSize="11" Padding="6,2" CornerRadius="0,3,3,0"
                                               Content="All time"
@@ -1170,6 +1265,17 @@
                                            IsVisible="{Binding TopCrashes.Count}"/>
                                 <ItemsControl ItemsSource="{Binding TopCrashes}"
                                               ItemTemplate="{StaticResource SentryCard}"/>
+
+                                <Expander IsVisible="{Binding OlderReleaseCrashes.Count}"
+                                          Margin="4,8,4,2" Padding="0" HorizontalAlignment="Stretch">
+                                    <Expander.Header>
+                                        <TextBlock Text="{Binding OlderReleaseCrashesHeading}" FontSize="10"
+                                                   FontWeight="SemiBold" Opacity="0.5"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </Expander.Header>
+                                    <ItemsControl ItemsSource="{Binding OlderReleaseCrashes}"
+                                                  ItemTemplate="{StaticResource SentryCard}"/>
+                                </Expander>
 
                                 <TextBlock Text="{Binding TopReportsHeading}" FontSize="10"
                                            FontWeight="SemiBold" Opacity="0.5" Margin="8,8,8,2"
@@ -1394,7 +1500,7 @@
                                   FocusCommand="{Binding FocusPaneCommand}" RestoreCommand="{Binding RestorePanesCommand}"/>
                 </Panel>
         </Grid>
-        <Panel Grid.Row="2" IsVisible="{Binding !IsSettingsVisible}">
+        <Panel Grid.Row="3" IsVisible="{Binding !IsSettingsVisible}">
             <TextBlock IsVisible="{Binding HasNoSources}" Opacity="0.6" FontSize="13" Margin="16"
                        HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"
                        Text="Every source is turned off. Turn one on in Settings to see it here."/>
@@ -1404,7 +1510,7 @@
              What the portal does to the link, said once. The query does arrive; the portal
              covers it with the queries hub and can flatten the editor into Simple mode, and
              neither is addressable from the URL. -->
-        <Border Grid.Row="0" Grid.RowSpan="4" Background="#B0000000"
+        <Border Grid.Row="0" Grid.RowSpan="5" Background="#B0000000"
                 IsVisible="{Binding IsPortalHintVisible}">
             <Border MaxWidth="460" Margin="24"
                     VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -1443,7 +1549,7 @@
         </Border>
 
         <!-- ═══ STATUS BAR ═══ -->
-        <Border Grid.Row="3" Padding="12,6" Background="{DynamicResource SystemAltHighColor}">
+        <Border Grid.Row="4" Padding="12,6" Background="{DynamicResource SystemAltHighColor}">
             <TextBlock Text="{Binding StatusText}" FontSize="12" Opacity="0.7"/>
         </Border>
     </Grid>

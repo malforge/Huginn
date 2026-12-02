@@ -39,8 +39,41 @@ public sealed class AgentCrash
 
     public DateTimeOffset LastSeen { get; set; }
 
-    /// <summary>App versions it has been seen in, e.g. "26.26.0 → 26.37.1".</summary>
+    /// <summary>App versions it has been seen in, e.g. "4.1.0 → 4.9.1".</summary>
     public string Releases { get; set; } = "";
+
+    /// <summary>
+    /// Seen on the current release of any platform in the last 7 days. False means only older
+    /// releases have it. Absent when its project's current release is not known.
+    /// </summary>
+    public bool? OnCurrentRelease { get; set; }
+
+    /// <summary>People it reached on the current releases in the last 24 hours.</summary>
+    public int CurrentReleaseUsers24h { get; set; }
+
+    /// <summary>People it reached on the current releases in the last 7 days.</summary>
+    public int CurrentReleaseUsers7d { get; set; }
+
+    /// <summary>Which current releases it is on, e.g. "iOS 4.12.1, Android 4.12.0".</summary>
+    public string CurrentReleases { get; set; } = "";
+
+    /// <summary>Where its fix stands: unowned, inProgress, fixedNotReleased or released.</summary>
+    public string FixState { get; set; } = "";
+
+    /// <summary>The fix state in words, e.g. "fixed in !4321, not released yet". Empty when unowned.</summary>
+    public string Fix { get; set; } = "";
+
+    /// <summary>The pull request its notes name as the fix. Absent when none.</summary>
+    public int? PullRequest { get; set; }
+
+    /// <summary>The work item its notes name. Absent when none.</summary>
+    public int? WorkItem { get; set; }
+
+    /// <summary>
+    /// An older unresolved issue in its project with the same title that someone is on, which this
+    /// may be the same crash as under a new id, with where its fix stands. Empty when there is none.
+    /// </summary>
+    public string SameAs { get; set; } = "";
 
     /// <summary>Huginn is pointing at this one.</summary>
     public bool Raised { get; set; }

@@ -15,6 +15,35 @@ public static class SnapshotBuilder
     /// <summary>One group of builds, named by what is happening to them.</summary>
     public record struct BuildQueue(string Status, IEnumerable<BuildItem> Items);
 
+    /// <summary>The strip as an agent reads it.</summary>
+    public static AgentHealth Health(IEnumerable<ReleaseTile> tiles, ServerTile? server, HealthLevel overall, string detail) => new()
+    {
+        Level = overall.ToString().ToLowerInvariant(),
+        Detail = detail,
+        Server = server is null ? null : new AgentServerTile
+        {
+            Level = server.Level.ToString().ToLowerInvariant(),
+            Line = server.Line,
+            Reasons = [.. server.Reasons],
+            Deploy = server.Deploy?.Tag ?? "",
+            DeployedAt = server.Deploy?.At,
+        },
+        Releases =
+        [
+            .. tiles.Select(t => new AgentReleaseTile
+            {
+                Release = t.Release.Label,
+                Level = t.Level.ToString().ToLowerInvariant(),
+                Line = t.Line,
+                Reasons = [.. t.Reasons],
+                CrashFree = t.CrashFree,
+                Baseline = t.Baseline,
+                CrashingPerDay = t.CrashingPerDay,
+                Worst = t.Worst?.ShortId ?? "",
+            }),
+        ],
+    };
+
     public static AgentSnapshot Build(
         IEnumerable<AgentSource> sources,
         IEnumerable<PrQueue> prQueues,
@@ -23,8 +52,12 @@ public static class SnapshotBuilder
         IEnumerable<ServiceFinding> findings,
         IEnumerable<IgnoredSubject> suppressed,
         IEnumerable<UnreadableResource> unreadable,
-        string webBaseUrl) => new()
+        string webBaseUrl,
+        IEnumerable<CurrentRelease>? currentReleases = null,
+        IReadOnlyDictionary<string, ReleaseHealth>? releaseHealth = null,
+        AgentHealth? health = null) => new()
         {
+            Health = health,
             GeneratedAt = DateTimeOffset.UtcNow,
             HuginnVersion = Assembly.GetEntryAssembly()?
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
@@ -61,6 +94,22 @@ public static class SnapshotBuilder
                     RetryUrl = b.RetryBuildUrl,
                 })),
             ],
+            CurrentReleases =
+            [
+                .. (currentReleases ?? []).Select(r => new AgentRelease
+                {
+                    Project = r.Project,
+                    Package = r.Package,
+                    Platform = r.Platform,
+                    Version = r.Version,
+                    Label = r.Label,
+                    Release = r.Release,
+                    Users = r.Users,
+                    CrashFreeUsers24h = releaseHealth?.GetValueOrDefault(r.Release)?.CrashFreeUsers,
+                    SessionUsers24h = releaseHealth?.GetValueOrDefault(r.Release)?.Users ?? 0,
+                    Health = releaseHealth?.GetValueOrDefault(r.Release)?.Summary ?? "",
+                }),
+            ],
             Crashes =
             [
                 .. crashes.Select(c => new AgentCrash
@@ -79,6 +128,15 @@ public static class SnapshotBuilder
                     FirstSeen = c.FirstSeen,
                     LastSeen = c.LastSeen,
                     Releases = c.ReleaseSummary,
+                    OnCurrentRelease = c.IsReleaseJudged ? c.IsOnCurrentRelease : null,
+                    CurrentReleaseUsers24h = c.CurrentReleaseUsers24h,
+                    CurrentReleaseUsers7d = c.CurrentReleaseUsers7d,
+                    CurrentReleases = c.CurrentReleasesHit,
+                    FixState = char.ToLowerInvariant(c.FixState.ToString()[0]) + c.FixState.ToString()[1..],
+                    Fix = c.FixLine,
+                    SameAs = c.SameAsLine,
+                    PullRequest = c.Reference.PullRequestId,
+                    WorkItem = c.Reference.WorkItemId,
                     Raised = c.IsFlagged,
                     RaisedReason = c.FlagReason,
                     Muted = c.IsMuted,
@@ -119,6 +177,10 @@ public static class SnapshotBuilder
                     Subject = f.Subject,
                     Detail = f.Detail,
                     Context = f.Context,
+                    Audience = f.Audience,
+                    OldInstallsOnly = f.IsOldInstallsOnly,
+                    CallerGaveUp = f.IsCallerGaveUp,
+                    FirstFailed = f.FirstFailed,
                     Magnitude = f.Magnitude,
                     Severity = f.Severity,
                     Muted = f.IsMuted,
