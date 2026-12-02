@@ -120,7 +120,7 @@ public static class HealthJudge
 
         // Nobody today, so the week is what it has: still the worst there is, said as such.
         if (worst is not null)
-            parts.Add($"worst: {worst.ShortCode} {worst.Title}, "
+            parts.Add($"worst: {worst.ShortCode} {ShortTitle(worst.Title)}, "
                       + (worstDay > 0 ? $"{People(worstDay)} today" : $"{People(worstWeek)} this week")
                       + $", {Owner(worst, release)}");
 
@@ -137,6 +137,31 @@ public static class HealthJudge
             WorstOwner = worst is null ? "" : Owner(worst, release),
             Line = string.Join(" · ", parts),
         };
+    }
+
+    /// <summary>
+    /// What a crash is in a word or two: its exception type without namespace, e.g.
+    /// "ArgumentException" for "System.ArgumentException: element does not belong…". The strip
+    /// is read at a glance; the full title is on the crash's card and in the line's tooltip.
+    /// </summary>
+    /// <remarks>
+    /// Only a title that starts with a type name is shortened to it. One that is a sentence, such
+    /// as "Request to api.example.com timed out", is cut at a word instead, since its dots and
+    /// colons are not a type's.
+    /// </remarks>
+    public static string ShortTitle(string title)
+    {
+        string head = title.Split(':', 2)[0].Trim();
+        if (System.Text.RegularExpressions.Regex.IsMatch(head, @"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$"))
+        {
+            int dot = head.LastIndexOf('.');
+            return dot >= 0 ? head[(dot + 1)..] : head;
+        }
+
+        const int Room = 48;
+        if (title.Length <= Room) return title;
+        int cut = title.LastIndexOf(' ', Room);
+        return title[..(cut > 0 ? cut : Room)] + "…";
     }
 
     /// <summary>The worst of several, green when there are none.</summary>

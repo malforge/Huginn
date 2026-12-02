@@ -80,6 +80,21 @@
         </Style>
         <!-- Health levels, the same three the taskbar badge uses: red is kept for "bad and
              nobody on it", so it is never used for anything else. -->
+        <!-- The active-users tooltip: headings and numbers right-aligned, a swatch in each
+             line's color, the same three the chart draws. -->
+        <Style Selector="TextBlock.usage-head">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Opacity" Value="0.6"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+        </Style>
+        <Style Selector="TextBlock.usage-cell">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+        </Style>
+        <Style Selector="Rectangle.usage-swatch.first"><Setter Property="Fill" Value="#FF7FB2E5"/></Style>
+        <Style Selector="Rectangle.usage-swatch.second"><Setter Property="Fill" Value="#FFC792EA"/></Style>
+        <Style Selector="Rectangle.usage-swatch.third"><Setter Property="Fill" Value="#FF4EC9B0"/></Style>
+
         <Style Selector="Border.level"><Setter Property="Background" Value="#FF3FA34D"/></Style>
         <Style Selector="Border.level.amber"><Setter Property="Background" Value="#FFE08C00"/></Style>
         <Style Selector="Border.level.red"><Setter Property="Background" Value="#FFCC1111"/></Style>
@@ -138,7 +153,40 @@
         <Border Grid.Row="2" IsVisible="{Binding IsNowStripVisible}"
                 Padding="12,6" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1">
-            <Grid ColumnDefinitions="Auto,*">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <views:ActiveUsersChart Grid.Column="2" Width="480" Height="72" Margin="12,0,0,0"
+                                        VerticalAlignment="Top" Series="{Binding ActiveUsers}">
+                    <ToolTip.Tip>
+                        <ToolTip MaxWidth="900">
+                        <Grid RowDefinitions="Auto,Auto,Auto" Margin="2">
+                            <Grid Grid.Row="0" ColumnDefinitions="14,*,70,70,70,110">
+                                <TextBlock Grid.Column="2" Text="24h" Classes="usage-head"/>
+                                <TextBlock Grid.Column="3" Text="7 days" Classes="usage-head"/>
+                                <TextBlock Grid.Column="4" Text="30 days" Classes="usage-head"/>
+                                <TextBlock Grid.Column="5" Text="60 days" Classes="usage-head"/>
+                            </Grid>
+                            <ItemsControl Grid.Row="1" ItemsSource="{Binding ActiveUsersRows}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ActiveUsersRow">
+                                        <Grid ColumnDefinitions="14,*,70,70,70,110" Margin="0,2">
+                                            <Rectangle Grid.Column="0" Width="8" Height="3" VerticalAlignment="Center"
+                                                       Classes="usage-swatch" Classes.first="{Binding IsFirst}"
+                                                       Classes.second="{Binding IsSecond}" Classes.third="{Binding IsThird}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Source}" FontSize="12"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding Day}" Classes="usage-cell"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding Week}" Classes="usage-cell"/>
+                                            <TextBlock Grid.Column="4" Text="{Binding Month}" Classes="usage-cell"/>
+                                            <TextBlock Grid.Column="5" Text="{Binding TwoMonths}" Classes="usage-cell"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Grid.Row="2" Margin="0,6,0,0" FontSize="11" Opacity="0.6" TextWrapping="Wrap"
+                                       Text="Signed in counts each person once. A device count is per day and week only: a reinstall makes a new device."/>
+                        </Grid>
+                        </ToolTip>
+                    </ToolTip.Tip>
+                </views:ActiveUsersChart>
                 <Border Grid.Column="0" Classes="level" Classes.amber="{Binding IsOverallAmber}"
                         Classes.red="{Binding IsOverallRed}" CornerRadius="4"
                         Padding="10,4" Margin="0,0,12,0" VerticalAlignment="Top" MinWidth="86"
@@ -555,6 +603,11 @@
                                     </Grid>
                                     <TextBlock Classes="pagenote" TextWrapping="Wrap"
                                                Text="The Azure DevOps repository whose tags mark a deploy, and the tag prefixes, comma separated. The newest tag is the live deploy, and a failure that starts after it turns the strip red."/>
+
+                                    <TextBlock Classes="fieldlabel" Text="Active people metric"/>
+                                    <TextBox Text="{Binding ActiveUsersMetric}" PlaceholderText="e.g. app.active_users"/>
+                                    <TextBlock Classes="pagenote" TextWrapping="Wrap"
+                                               Text="A gauge the server emits with its own count of active people, tagged window 1d, 7d or 30d. Metrics are not sampled, so where it exists it replaces counting sampled requests."/>
 
                                     <TextBlock Classes="fieldlabel" Text="Codes that mean the caller gave up"/>
                                     <TextBox Text="{Binding CallerGaveUpCodesText}" PlaceholderText="e.g. 499"/>

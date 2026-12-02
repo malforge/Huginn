@@ -208,6 +208,19 @@ public sealed class PollingService : IDisposable
         }
     }
 
+    /// <summary>
+    /// How many people use the watched apps, as each source counts them: devices from Sentry,
+    /// then signed-in people per watched Application Insights resource.
+    /// </summary>
+    public IReadOnlyList<ActiveUsers> ActiveUsers =>
+    [
+        .. _settings.SentryEnabled && _sentryMonitor.ActiveUsers is { } devices ? [devices] : Array.Empty<ActiveUsers>(),
+        .. _settings.AppInsightsEnabled ? _appInsightsMonitor.ActiveUsers : [],
+    ];
+
+    /// <summary>Reads Application Insights' active people again on the next poll.</summary>
+    public void InvalidateActiveUsers() => _appInsightsMonitor.InvalidateActiveUsers();
+
     /// <summary>Reads Sentry's current releases again on the next poll.</summary>
     public void InvalidateSentryReleases() => _sentryMonitor.InvalidateCurrentReleases();
 
@@ -308,6 +321,7 @@ public sealed class PollingService : IDisposable
                     .Distinct(),
             ];
             var snapshot = await _appInsightsMonitor.PollAsync(client, components, _settings, versions, LatestDeploy, ct);
+            await _appInsightsMonitor.ReadActiveUsersAsync(client, components, _settings.ActiveUsersMetric, ct);
 
             // Nothing readable means the findings below describe nothing. Publishing them would
             // clear the board and read as all clear, so the last known state is kept instead, the
@@ -440,6 +454,7 @@ public sealed class PollingService : IDisposable
             await _fixResolver.ResolveAsync(_settings.AdoEnabled ? _client : null, _settings, snapshot.Issues, ct);
             SentryMonitor.LinkRegroupings(snapshot.Issues);
 
+            await _sentryMonitor.ReadActiveUsersAsync(_sentry, _settings, ct);
             _sentryMonitor.PublishCurrentReleases();
             SentryPolled?.Invoke(snapshot.Issues, snapshot.IsComplete, true);
             _sentryEnrichedPosted = true;

@@ -363,6 +363,80 @@ public sealed class SentryApiClient : IDisposable
         return rows;
     }
 
+    /// <summary>
+    /// Distinct people with a session in the watched projects over a span, in total and per day.
+    /// </summary>
+    /// <param name="period">Sentry's period notation, e.g. "30d".</param>
+    /// <param name="interval">
+    /// The bucket. Sentry rounds the period out to whole buckets, so a total over 24 hours asks
+    /// for hours, or it would count from the start of yesterday; a daily series asks for days.
+    /// </param>
+    public async Task<ActiveUsersSeries> GetActiveUsersAsync(
+        string organizationSlug, IReadOnlyCollection<string> projectIds, string period, string interval,
+        CancellationToken ct = default)
+    {
+        string url = $"{_baseUrl}/organizations/{Uri.EscapeDataString(organizationSlug)}/sessions/"
+                   + $"?field=count_unique(user)&field=crash_free_rate(user)&groupBy=project{ProjectFilter(projectIds)}"
+                   + $"&statsPeriod={period}&interval={interval}";
+
+        using JsonDocument doc = await GetAsync(url, ct);
+        return ParseActiveUsers(doc.RootElement);
+    }
+
+    /// <summary>
+    /// The sessions answer summed over projects, which are separate apps, so their people add
+    /// up. The last daily bucket is the day in progress and is left out of the series.
+    /// </summary>
+    public static ActiveUsersSeries ParseActiveUsers(JsonElement response)
+    {
+        int total = 0;
+        List<int> daily = [];
+        List<double> crashFreeWeighted = [];
+
+        if (response.TryGetProperty("groups", out JsonElement groups) && groups.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement group in groups.EnumerateArray())
+            {
+                if (group.TryGetProperty("totals", out JsonElement totals)
+                    && totals.TryGetProperty("count_unique(user)", out JsonElement t)
+                    && t.ValueKind == JsonValueKind.Number)
+                    total += t.GetInt32();
+
+                if (!group.TryGetProperty("series", out JsonElement series)
+                    || !series.TryGetProperty("count_unique(user)", out JsonElement points)
+                    || points.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                JsonElement? rates = series.TryGetProperty("crash_free_rate(user)", out JsonElement r)
+                                     && r.ValueKind == JsonValueKind.Array ? r : null;
+
+                int i = 0;
+                foreach (JsonElement point in points.EnumerateArray())
+                {
+                    int n = point.ValueKind == JsonValueKind.Number ? point.GetInt32() : 0;
+                    if (i < daily.Count) daily[i] += n; else daily.Add(n);
+
+                    // Weighted by the day's people, so a busy app's rate counts for more than a quiet one's.
+                    double rate = rates is { } list && i < list.GetArrayLength() && list[i].ValueKind == JsonValueKind.Number
+                        ? list[i].GetDouble() : double.NaN;
+                    double weighted = double.IsNaN(rate) ? 0 : rate * n;
+                    if (i < crashFreeWeighted.Count) crashFreeWeighted[i] += weighted; else crashFreeWeighted.Add(weighted);
+                    i++;
+                }
+            }
+        }
+
+        if (daily.Count > 0) daily.RemoveAt(daily.Count - 1);
+        List<double?> crashFree = [.. daily.Select((n, i) => n > 0 && i < crashFreeWeighted.Count ? crashFreeWeighted[i] / n : (double?)null)];
+
+        DateOnly first = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-daily.Count);
+        if (response.TryGetProperty("intervals", out JsonElement intervals) && intervals.ValueKind == JsonValueKind.Array
+            && intervals.GetArrayLength() > 0 && intervals[0].TryGetDateTimeOffset(out DateTimeOffset start))
+            first = DateOnly.FromDateTime(start.UtcDateTime);
+
+        return new ActiveUsersSeries(total, daily, first, crashFree);
+    }
+
     /// <summary>When a release was made in Sentry, or null when it does not say.</summary>
     public async Task<DateTimeOffset?> GetReleaseCreatedAsync(
         string organizationSlug, string release, CancellationToken ct = default)

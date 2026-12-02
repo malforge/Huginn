@@ -97,6 +97,12 @@ public sealed partial class AppSettings
     /// </summary>
     public Dictionary<string, DateTimeOffset> ReleasedFixesSeen { get; set; } = [];
 
+    /// <summary>
+    /// A gauge the server emits with its own exact count of active people, tagged window 1d, 7d
+    /// or 30d, read from customMetrics in place of counting sampled requests. Empty for none.
+    /// </summary>
+    public string ActiveUsersMetric { get; set; } = "";
+
     /// <summary>Lines the now strip last showed, so it can hold their room before they arrive.</summary>
     public int NowStripLines { get; set; }
 
@@ -654,6 +660,7 @@ public sealed partial class AppSettings
             SentryEnvironment = SentryEnvironment,
             ReleasedFixesSeen = ReleasedFixesSeen,
             NowStripLines = NowStripLines,
+            ActiveUsersMetric = ActiveUsersMetric,
             CallerGaveUpCodes = CallerGaveUpCodes,
             DeployRepository = DeployRepository,
             DeployTagPrefixes = DeployTagPrefixes,
@@ -735,6 +742,7 @@ public sealed partial class AppSettings
                 SentryEnvironment = dto.SentryEnvironment ?? "",
                 ReleasedFixesSeen = dto.ReleasedFixesSeen ?? [],
                 NowStripLines = dto.NowStripLines,
+                ActiveUsersMetric = dto.ActiveUsersMetric ?? "",
                 CallerGaveUpCodes = dto.CallerGaveUpCodes ?? [499],
                 DeployRepository = dto.DeployRepository ?? "",
                 DeployTagPrefixes = dto.DeployTagPrefixes ?? [],
@@ -805,6 +813,7 @@ public sealed partial class AppSettings
         public string? SentryEnvironment { get; set; }
         public Dictionary<string, DateTimeOffset>? ReleasedFixesSeen { get; set; }
         public int NowStripLines { get; set; }
+        public string? ActiveUsersMetric { get; set; }
         public List<int>? CallerGaveUpCodes { get; set; }
         public string? DeployRepository { get; set; }
         public List<string>? DeployTagPrefixes { get; set; }

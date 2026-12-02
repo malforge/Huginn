@@ -98,6 +98,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     [ObservableProperty] private double _nowStripLinesHeight;
 
+    /// <summary>People per day as each source counts them, for the chart beside the strip.</summary>
+    [ObservableProperty]
+    private IReadOnlyList<ActiveUsers> _activeUsers = [];
+
+
+    /// <summary>The exact counts behind the chart, one row per line, for its tooltip.</summary>
+    public ObservableCollection<ActiveUsersRow> ActiveUsersRows { get; } = [];
+
     /// <summary>One line of the strip, at its font size and padding.</summary>
     private const double NowStripLineHeight = 18;
 
@@ -150,7 +158,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     public bool HasSuppressed => SuppressedCount > 0;
 
-    public string SuppressedLink => $"{SuppressedCount:N0} held back →";
+    public string SuppressedLink => string.Create(System.Globalization.CultureInfo.GetCultureInfo("en-US"), $"{SuppressedCount:N0} held back →");
 
     [ObservableProperty]
     private string _suppressedSummary = "Nothing checked yet.";
@@ -273,7 +281,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private string _sentrySliverCount = "";
     [ObservableProperty] private string _servicesSliverCount = "";
 
-    private static string SliverCount(int count) => count == 0 ? "" : count.ToString("N0");
+    private static string SliverCount(int count) => count == 0 ? "" : count.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
 
     // A pane with nothing in it is ambiguous: quiet, never run, or quietly broken. Each one
     // therefore says when it last managed to look.
@@ -318,6 +326,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     /// <summary>The deploy tag prefixes, comma separated as typed.</summary>
     [ObservableProperty] private string _deployTagPrefixesText = "";
+
+    /// <summary>The server's exact active-people gauge, if it emits one.</summary>
+    [ObservableProperty] private string _activeUsersMetric = "";
 
     /// <summary>Result codes that mean the caller gave up, comma separated as typed.</summary>
     [ObservableProperty] private string _callerGaveUpCodesText = "";
@@ -467,6 +478,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         SentryEnvironment = _settings.SentryEnvironment;
         DeployTagPrefixesText = string.Join(", ", _settings.DeployTagPrefixes);
         CallerGaveUpCodesText = string.Join(", ", _settings.CallerGaveUpCodes);
+        ActiveUsersMetric = _settings.ActiveUsersMetric;
         SentryRegionUrl = _settings.SentryRegionUrl;
         AppInsightsTenantId = _settings.AppInsightsTenantId;
         AppInsightsClientId = _settings.AppInsightsClientId;
@@ -1287,7 +1299,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             _poller?.SentryCurrentReleaseHealth,
             ReleaseTiles.Count == 0 && ServerTile is null
                 ? null
-                : SnapshotBuilder.Health(ReleaseTiles, ServerTile, OverallLevel, OverallDetail)));
+                : SnapshotBuilder.Health(ReleaseTiles, ServerTile, OverallLevel, OverallDetail),
+            ActiveUsers));
     }
 
     private void RebuildServiceGroups()
@@ -1758,6 +1771,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             .Where(c => c.IsSelected && c.RoleList.Count > 0)
             .ToDictionary(c => c.AppId, c => c.RoleList);
         _settings.Save();
+        _poller?.InvalidateActiveUsers();
         ReportAppInsightsState();
     }
 
@@ -1888,6 +1902,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _settings.AppInsightsTenantId = AppInsightsTenantId.Trim();
         _settings.AppInsightsClientId = AppInsightsClientId.Trim();
         _settings.DeployRepository = DeployRepository.Trim();
+        if (_settings.ActiveUsersMetric != ActiveUsersMetric.Trim())
+        {
+            _settings.ActiveUsersMetric = ActiveUsersMetric.Trim();
+            _poller?.InvalidateActiveUsers();
+        }
         _settings.DeployTagPrefixes = [.. DeployTagPrefixesText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
         _settings.CallerGaveUpCodes =
         [
@@ -2392,6 +2411,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         Sync(ReleaseTiles, tiles);
 
+        IReadOnlyList<ActiveUsers> active = _poller.ActiveUsers;
+        if (!active.SequenceEqual(ActiveUsers))
+        {
+            ActiveUsers = active;
+            Sync(ActiveUsersRows, active.Where(a => a.HasLine).Select((a, i) => new ActiveUsersRow(a, i)));
+        }
+
         ServerTile = AppInsightsEnabled && _serviceLastPolled != default
             ? ServerJudge.Judge(_poller.LatestDeploy, _lastFindings, DateTimeOffset.UtcNow)
             : null;
@@ -2655,8 +2681,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
             SuppressedSummary = suppressed.Count == 0
                 ? "Nothing was held back on the last check."
-                : $"{suppressed.Count:N0} operations held back, "
-                  + $"{suppressed.Sum(i => i.Calls):N0} calls. Listed worst first.";
+                : string.Create(System.Globalization.CultureInfo.GetCultureInfo("en-US"), $"{suppressed.Count:N0} operations held back, "
+                  + $"{suppressed.Sum(i => i.Calls):N0} calls. Listed worst first.");
         });
 
     /// <summary>

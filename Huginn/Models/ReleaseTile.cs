@@ -37,7 +37,9 @@ public sealed class ReleaseTile
     public bool IsAmber => Level == HealthLevel.Amber;
 
     /// <summary>Why it is the color it is, for the tooltip.</summary>
-    public string Tip => Reasons.Count == 0 ? "Nothing on this release needs you" : string.Join("\n", Reasons);
+    public string Tip =>
+        (Worst is null ? "" : $"{Worst.ShortId}: {Worst.Title}\n")
+        + (Reasons.Count == 0 ? "Nothing on this release needs you" : string.Join("\n", Reasons));
 
     public bool HasWorst => Worst is not null;
 }

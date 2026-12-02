@@ -115,8 +115,19 @@ public sealed class HealthJudgeTests
         ReleaseTile tile = Judge(toDate: new(0.994, 30000), previous: new(0.996, 28000), Crash("A12", day: 38));
 
         Assert.Equal(
-            "iOS 4.12.1 · 99.4% (↓0.2) · 100 crashing/day · worst: A12 System.ArgumentException: element does not belong to this ScrollView, 38 users today, unowned",
+            "iOS 4.12.1 · 99.4% (↓0.2) · 100 crashing/day · worst: A12 ArgumentException, 38 users today, unowned",
             tile.Line);
+    }
+
+    [Theory]
+    [InlineData("System.ArgumentException: element does not belong to this ScrollView", "ArgumentException")]
+    [InlineData("ApplicationNotResponding: Background ANR", "ApplicationNotResponding")]
+    [InlineData("xamarin_UIApplicationMain", "xamarin_UIApplicationMain")]
+    [InlineData("Request to api.example.com timed out", "Request to api.example.com timed out")]
+    [InlineData("Could not load 'Foo, Version=1.0.0.0' because the assembly was not found anywhere", "Could not load 'Foo, Version=1.0.0.0' because…")]
+    public void A_crash_reads_as_its_exception_type_on_the_strip(string title, string shortTitle)
+    {
+        Assert.Equal(shortTitle, HealthJudge.ShortTitle(title));
     }
 
     [Fact]

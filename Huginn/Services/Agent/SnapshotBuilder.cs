@@ -55,9 +55,28 @@ public static class SnapshotBuilder
         string webBaseUrl,
         IEnumerable<CurrentRelease>? currentReleases = null,
         IReadOnlyDictionary<string, ReleaseHealth>? releaseHealth = null,
-        AgentHealth? health = null) => new()
+        AgentHealth? health = null,
+        IEnumerable<ActiveUsers>? activeUsers = null) => new()
         {
             Health = health,
+            ActiveUsers =
+            [
+                .. (activeUsers ?? []).Select(a => new AgentActiveUsers
+                {
+                    Source = a.Source,
+                    Counts = a.Counts,
+                    Last24h = a.Last24h,
+                    Last7d = a.Last7d,
+                    Last30d = a.Last30d,
+                    Last60d = a.Last60d,
+                    CountsPeopleOverTime = a.CountsPeopleOverTime,
+                    Exact = a.Exact,
+                    CoveredDays = a.Reach?.Days,
+                    Daily = a.Daily,
+                    FirstDay = a.FirstDay,
+                    CrashFreeDaily = a.CrashFreeDaily,
+                }),
+            ],
             GeneratedAt = DateTimeOffset.UtcNow,
             HuginnVersion = Assembly.GetEntryAssembly()?
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?

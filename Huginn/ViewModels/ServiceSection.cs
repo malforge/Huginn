@@ -34,5 +34,5 @@ public sealed partial class ServiceSection : ObservableObject
     /// <summary>Always shown, so the section ends in the same place whatever the count.</summary>
     public string TooFewLine => TooFewCount == 0
         ? "Too few recorded to judge: none"
-        : $"Too few recorded to judge: {TooFewCount:N0} more ›";
+        : string.Create(System.Globalization.CultureInfo.GetCultureInfo("en-US"), $"Too few recorded to judge: {TooFewCount:N0} more ›");
 }

@@ -305,6 +305,145 @@ public sealed class AppInsightsMonitor
         return findings;
     }
 
+    private readonly Dictionary<string, (DateTimeOffset Read, ActiveUsers Users)> _active = [];
+
+    /// <summary>How long the signed-in counts stay good. They are counts per day, so an hour loses nothing.</summary>
+    private static readonly TimeSpan ActiveUsersLifetime = TimeSpan.FromHours(1);
+
+    /// <summary>Signed-in people per watched resource, as last read, by resource name.</summary>
+    public IReadOnlyList<ActiveUsers> ActiveUsers => [.. _active.Values.Select(v => v.Users).OrderBy(u => u.Source)];
+
+    /// <summary>
+    /// Reads how many signed-in people each watched resource served over 24 hours, 7, 30 and 60
+    /// days, and per day over the 60, hourly. Signed in means the request carried an
+    /// authenticated user id, which counts a person once whatever device they use. The counts
+    /// are exact over what was recorded; sampling still misses a person all of whose requests it
+    /// dropped, which takes very little use, so the count runs slightly short and more so per
+    /// day than per month. A resource
+    /// that fails keeps its last reading.
+    /// </summary>
+    /// <param name="metric">
+    /// The name of a gauge the server emits with its own count of active people, at least daily,
+    /// tagged window 1d, 7d or 30d. Counted from the server's own records, it is exact where the
+    /// requests are sampled, so a resource that has it is read from it instead. Empty for none.
+    /// </param>
+    public async Task ReadActiveUsersAsync(
+        AppInsightsApiClient client, IReadOnlyList<AppInsightsComponent> components, string metric, CancellationToken ct)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (string gone in _active.Keys.Where(k => components.All(c => c.AppId != k)).ToList()) _active.Remove(gone);
+
+        foreach (AppInsightsComponent component in components)
+        {
+            if (_active.TryGetValue(component.AppId, out var cached) && now - cached.Read < ActiveUsersLifetime) continue;
+
+            string role = component.RoleClause.Length == 0 ? "" : " " + component.RoleClause;
+            try
+            {
+                // Without the role filter: the count is emitted by whichever service runs the job
+                // that makes it, which is seldom the one the resource is watched for, and the
+                // metric's name already says what it is.
+                if (metric.Length > 0)
+                {
+                    string name = RouteName.Literal(metric);
+                    QueryTable latest = await client.QueryAsync(component.AppId, $"""
+                        customMetrics
+                        | where timestamp > ago(3d) and name == {name}
+                        | extend window = tostring(customDimensions["window"])
+                        | summarize arg_max(timestamp, value) by window
+                        """, ct);
+                    QueryTable perDay = await client.QueryAsync(component.AppId, $"""
+                        customMetrics
+                        | where timestamp >= startofday(ago(60d)) and timestamp < startofday(now())
+                            and name == {name} and tostring(customDimensions["window"]) == "1d"
+                        | summarize users = max(value) by day = bin(timestamp, 1d)
+                        | order by day asc
+                        """, ct);
+
+                    if (FromMetric(component.DisplayName, latest, perDay, now) is { } exact)
+                    {
+                        _active[component.AppId] = (now, exact);
+                        continue;
+                    }
+                }
+
+                QueryTable totals = await client.QueryAsync(component.AppId, $"""
+                    requests
+                    | where timestamp > ago(60d) and isnotempty(user_AuthenticatedId){role}
+                    | summarize d1 = count_distinctif(user_AuthenticatedId, timestamp > ago(1d)),
+                                d7 = count_distinctif(user_AuthenticatedId, timestamp > ago(7d)),
+                                d30 = count_distinctif(user_AuthenticatedId, timestamp > ago(30d)),
+                                d60 = count_distinct(user_AuthenticatedId)
+                    """, ct);
+                QueryTable days = await client.QueryAsync(component.AppId, $"""
+                    requests
+                    | where timestamp >= startofday(ago(60d)) and timestamp < startofday(now()) and isnotempty(user_AuthenticatedId){role}
+                    | summarize users = count_distinct(user_AuthenticatedId) by day = bin(timestamp, 1d)
+                    | order by day asc
+                    """, ct);
+
+                IReadOnlyList<string> row = totals.Rows.Count == 0 ? [] : totals.Rows[0];
+                (List<int?> daily, DateOnly first) = ByDay(days, now);
+
+                _active[component.AppId] = (now, new ActiveUsers(
+                    component.DisplayName, "signed in",
+                    (int)Number(row, totals.IndexOf("d1")), (int)Number(row, totals.IndexOf("d7")), (int)Number(row, totals.IndexOf("d30")),
+                    daily, first, (int)Number(row, totals.IndexOf("d60"))));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Error($"Could not read the signed-in users of {component.DisplayName}: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The server's own count of active people, from the newest value of each window and the 1d
+    /// window's value per day. Null when the server has not emitted it lately.
+    /// </summary>
+    public static ActiveUsers? FromMetric(string source, QueryTable latest, QueryTable perDay, DateTimeOffset now)
+    {
+        int windowAt = latest.IndexOf("window"), valueAt = latest.IndexOf("value");
+        Dictionary<string, int> windows = [];
+        foreach (IReadOnlyList<string> row in latest.Rows) windows[Text(row, windowAt)] = (int)Number(row, valueAt);
+        if (windows.Count == 0) return null;
+
+        (List<int?> daily, DateOnly first) = ByDay(perDay, now);
+
+        int? Window(string w) => windows.TryGetValue(w, out int n) ? n : null;
+        return new ActiveUsers(source, "people", Window("1d"), Window("7d"), Window("30d"), daily, first,
+            CountsPeopleOverTime: true, Exact: true);
+    }
+
+    /// <summary>
+    /// A query's day and users columns as one entry per day, from its first day to yesterday, so
+    /// each value sits on its own date. A day the query has no row for is null rather than
+    /// skipped, which would slide every earlier day along by one.
+    /// </summary>
+    public static (List<int?> Daily, DateOnly First) ByDay(QueryTable days, DateTimeOffset now)
+    {
+        int dayAt = days.IndexOf("day"), usersAt = days.IndexOf("users");
+        Dictionary<DateOnly, int> byDate = [];
+        foreach (IReadOnlyList<string> row in days.Rows)
+        {
+            if (DateTimeOffset.TryParse(Text(row, dayAt), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal,
+                    out DateTimeOffset at))
+                byDate[DateOnly.FromDateTime(at.UtcDateTime)] = (int)Number(row, usersAt);
+        }
+
+        DateOnly yesterday = DateOnly.FromDateTime(now.UtcDateTime).AddDays(-1);
+        if (byDate.Count == 0) return ([], yesterday);
+
+        DateOnly first = byDate.Keys.Min();
+        List<int?> daily = [];
+        for (DateOnly d = first; d <= yesterday; d = d.AddDays(1))
+            daily.Add(byDate.TryGetValue(d, out int n) ? n : null);
+        return (daily, first);
+    }
+
+    /// <summary>Reads the active people again on the next poll, as after a change of the metric or the roles.</summary>
+    public void InvalidateActiveUsers() => _active.Clear();
+
     /// <summary>How long ago a deploy may be and still be asked about. Retention and cost both bound it.</summary>
     private static readonly TimeSpan DeployLookback = TimeSpan.FromDays(7);
 
@@ -872,6 +1011,7 @@ public sealed class AppInsightsMonitor
     {
         _known.Clear();
         _hasBaseline = false;
+        _active.Clear();
     }
 
     public StatusParts GetStatusParts(Snapshot snapshot)

@@ -176,6 +176,19 @@ public static class McpServer
                     + "trend already says what the series shows. Default false."),
             }),
 
+        Tool("huginn_usage",
+            "The numbers behind the strip, as JSON, for building statistics. activeUsers: per "
+            + "source, distinct people over 24h, 7, 30 and 60 days, and daily (people per complete "
+            + "day, oldest first, from firstDay), and for Sentry crashFreeDaily alongside it. "
+            + "Sentry counts devices, whose ids reset on reinstall, so its 30- and 60-day counts "
+            + "overstate people (countsPeopleOverTime false); an Application Insights "
+            + "resource counts signed-in people, once per person whatever the device. "
+            + "currentReleases: each app and platform's current release with crashFreeUsers24h "
+            + "and sessionUsers24h. health: the overall level and each release and the server "
+            + "judged, with crashFree since release, baseline (the previous release at the same "
+            + "age), crashingPerDay and the worst crash.",
+            new JsonObject()),
+
         Tool("huginn_pull_requests",
             "Pull requests Huginn is tracking. Returns JSON.",
             new JsonObject
@@ -257,6 +270,7 @@ public static class McpServer
         {
             "huginn_status" => Text(freshness + gap + Status(snapshot)),
             "huginn_crashes" => Text(freshness + gap + Crashes(snapshot, args)),
+            "huginn_usage" => Text(freshness + gap + Usage(snapshot)),
             "huginn_services" => Text(freshness + gap + Services(snapshot, args)),
             "huginn_pull_requests" => Text(freshness + gap + PullRequests(snapshot, args)),
             "huginn_builds" => Text(freshness + gap + Dump(Array(snapshot, "builds"))),
@@ -474,6 +488,24 @@ public static class McpServer
             text.AppendLine();
         }
 
+        JsonArray people = Array(snapshot, "activeUsers");
+        if (people.Count > 0)
+        {
+            text.AppendLine("PEOPLE  (distinct, as each source counts them)");
+            foreach (JsonNode? source in people)
+            {
+                var en = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+                string longer = !Bool(source, "countsPeopleOverTime")
+                    ? " (a device count; not people over longer spans)"
+                    : (source?["last30d"] is null ? "" : $", {Num(source, "last30d").ToString("N0", en)} in 30 days")
+                      + (source?["last60d"] is null ? "" : $", {Num(source, "last60d").ToString("N0", en)} in {Num(source, "coveredDays")} days");
+                text.AppendLine($"  {Str(source, "source")}, {Str(source, "counts")}: "
+                                + $"{Num(source, "last24h").ToString("N0", en)} in 24h, "
+                                + $"{Num(source, "last7d").ToString("N0", en)} in 7 days{longer}");
+            }
+            text.AppendLine();
+        }
+
         text.AppendLine("SOURCES");
         foreach (JsonNode? source in Array(snapshot, "sources"))
         {
@@ -621,6 +653,15 @@ public static class McpServer
         crash?["onCurrentRelease"] is JsonValue v && v.GetValueKind() is JsonValueKind.True or JsonValueKind.False
             ? v.GetValue<bool>()
             : null;
+
+    /// <summary>Active users, current releases and the verdict, as one JSON object.</summary>
+    private static string Usage(JsonNode snapshot) =>
+        new JsonObject
+        {
+            ["activeUsers"] = snapshot["activeUsers"]?.DeepClone() ?? new JsonArray(),
+            ["currentReleases"] = snapshot["currentReleases"]?.DeepClone() ?? new JsonArray(),
+            ["health"] = snapshot["health"]?.DeepClone(),
+        }.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
 
     private static string Crashes(JsonNode snapshot, JsonObject args)
     {

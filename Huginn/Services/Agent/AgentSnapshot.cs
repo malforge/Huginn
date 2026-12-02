@@ -27,6 +27,9 @@ public sealed class AgentSnapshot
     /// </summary>
     public AgentHealth? Health { get; set; }
 
+    /// <summary>How many people use the watched apps, per source, over 24 hours, 7 and 30 days and per day.</summary>
+    public List<AgentActiveUsers> ActiveUsers { get; set; } = [];
+
     /// <summary>The release each watched project is on now, per platform, which crashes are judged against.</summary>
     public List<AgentRelease> CurrentReleases { get; set; } = [];
 

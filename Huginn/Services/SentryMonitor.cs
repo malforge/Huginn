@@ -374,8 +374,49 @@ public sealed class SentryMonitor
     /// <summary>Sessions on each current release over the last day, by release name. Empty where there are none.</summary>
     public IReadOnlyDictionary<string, ReleaseHealth> CurrentReleaseHealth => _publishedHealth;
 
+    /// <summary>How long the active-user counts stay good. They are counts per day, so an hour loses nothing.</summary>
+    private static readonly TimeSpan ActiveUsersLifetime = TimeSpan.FromHours(1);
+
+    private DateTimeOffset _activeReadAt = DateTimeOffset.MinValue;
+
+    /// <summary>Devices with a session in the watched projects, as Sentry counts them. Null until read.</summary>
+    public ActiveUsers? ActiveUsers { get; private set; }
+
+    /// <summary>
+    /// Reads how many devices use the watched apps over 24 hours, 7, 30 and 60 days, and per day
+    /// over the 60, hourly. A failure keeps the last reading.
+    /// </summary>
+    public async Task ReadActiveUsersAsync(SentryApiClient client, AppSettings settings, CancellationToken ct)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (now - _activeReadAt < ActiveUsersLifetime) return;
+
+        try
+        {
+            List<string> ids = await client.GetProjectIdsAsync(settings.SentryOrganization, settings.WatchedSentryProjects, ct);
+            if (ids.Count == 0) return;
+
+            ActiveUsersSeries day = await client.GetActiveUsersAsync(settings.SentryOrganization, ids, "24h", "1h", ct);
+            ActiveUsersSeries week = await client.GetActiveUsersAsync(settings.SentryOrganization, ids, "7d", "1h", ct);
+            ActiveUsersSeries month = await client.GetActiveUsersAsync(settings.SentryOrganization, ids, "30d", "1h", ct);
+            ActiveUsersSeries two = await client.GetActiveUsersAsync(settings.SentryOrganization, ids, "60d", "1d", ct);
+
+            ActiveUsers = new ActiveUsers("Sentry", "devices", day.Total, week.Total, month.Total, [.. two.Daily.Select(n => (int?)n)], two.FirstDay, two.Total,
+                two.CrashFreeDaily, CountsPeopleOverTime: false);
+            _activeReadAt = now;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Error($"Could not read Sentry's active users: {ex.Message}");
+        }
+    }
+
     /// <summary>Reads the current releases again on the next poll, as after a change of watched projects.</summary>
-    public void InvalidateCurrentReleases() => _currentReadAt = DateTimeOffset.MinValue;
+    public void InvalidateCurrentReleases()
+    {
+        _currentReadAt = DateTimeOffset.MinValue;
+        _activeReadAt = DateTimeOffset.MinValue;
+    }
 
     /// <summary>The newest release per watched project and platform, as last read.</summary>
     public IReadOnlyList<CurrentRelease> CurrentReleases => _publishedCurrent;
@@ -627,6 +668,8 @@ public sealed class SentryMonitor
         _toDate = [];
         _previousAtSameAge = [];
         PublishCurrentReleases();
+        ActiveUsers = null;
+        _activeReadAt = DateTimeOffset.MinValue;
         _currentReadAt = DateTimeOffset.MinValue;
     }
 
