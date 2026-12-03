@@ -6,7 +6,7 @@ namespace Huginn.Models;
 
 /// <summary>How many people use the app, as one source counts them.</summary>
 /// <param name="Source">Where the count comes from, e.g. "Sentry" or a resource's name.</param>
-/// <param name="Counts">What one of them is, e.g. "devices" or "signed in".</param>
+/// <param name="Counts">What one of them is, e.g. "devices" or "logged in".</param>
 /// <param name="Daily">Distinct people per complete day, oldest first. Null on a day without a reading.</param>
 /// <param name="FirstDay">The day <paramref name="Daily"/> starts on.</param>
 /// <param name="CrashFreeDaily">Share of people who did not crash, per day alongside <paramref name="Daily"/>. Null where not known.</param>

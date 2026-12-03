@@ -210,7 +210,7 @@ public sealed class PollingService : IDisposable
 
     /// <summary>
     /// How many people use the watched apps, as each source counts them: devices from Sentry,
-    /// then signed-in people per watched Application Insights resource.
+    /// then people who logged in per watched Application Insights resource whose server counts them.
     /// </summary>
     public IReadOnlyList<ActiveUsers> ActiveUsers =>
     [

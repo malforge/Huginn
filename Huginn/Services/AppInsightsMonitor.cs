@@ -305,94 +305,66 @@ public sealed class AppInsightsMonitor
         return findings;
     }
 
-    private readonly Dictionary<string, (DateTimeOffset Read, ActiveUsers Users)> _active = [];
+    private readonly Dictionary<string, (DateTimeOffset Read, ActiveUsers? Users)> _active = [];
 
-    /// <summary>How long the signed-in counts stay good. They are counts per day, so an hour loses nothing.</summary>
+    /// <summary>How long a reading of the login count stays good. It is emitted once a day, so an hour loses nothing.</summary>
     private static readonly TimeSpan ActiveUsersLifetime = TimeSpan.FromHours(1);
 
-    /// <summary>Signed-in people per watched resource, as last read, by resource name.</summary>
-    public IReadOnlyList<ActiveUsers> ActiveUsers => [.. _active.Values.Select(v => v.Users).OrderBy(u => u.Source)];
+    /// <summary>The people who logged in, per watched resource that has the server's count, as last read, by resource name.</summary>
+    public IReadOnlyList<ActiveUsers> ActiveUsers =>
+        [.. _active.Values.Select(v => v.Users).OfType<ActiveUsers>().OrderBy(u => u.Source)];
 
     /// <summary>
-    /// Reads how many signed-in people each watched resource served over 24 hours, 7, 30 and 60
-    /// days, and per day over the 60, hourly. Signed in means the request carried an
-    /// authenticated user id, which counts a person once whatever device they use. The counts
-    /// are exact over what was recorded; sampling still misses a person all of whose requests it
-    /// dropped, which takes very little use, so the count runs slightly short and more so per
-    /// day than per month. A resource
-    /// that fails keeps its last reading.
+    /// Reads the server's own count of people who logged in, from the gauge it emits into each
+    /// watched resource. A resource without it has no line: counting distinct users from requests
+    /// would mean scanning two months of sampled requests, which is slow and still short of the
+    /// people there are. A resource that fails keeps its last reading.
     /// </summary>
     /// <param name="metric">
-    /// The name of a gauge the server emits with its own count of people who logged in, at least daily,
-    /// tagged window 1d, 7d or 30d. Counted from the server's own records, it is exact where the
-    /// requests are sampled, so a resource that has it is read from it instead. Empty for none.
+    /// The name of the gauge, emitted at least daily and tagged window 1d, 7d or 30d. Empty for
+    /// none, which reads nothing.
     /// </param>
     public async Task ReadActiveUsersAsync(
         AppInsightsApiClient client, IReadOnlyList<AppInsightsComponent> components, string metric, CancellationToken ct)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (metric.Length == 0)
+        {
+            _active.Clear();
+            return;
+        }
+
         foreach (string gone in _active.Keys.Where(k => components.All(c => c.AppId != k)).ToList()) _active.Remove(gone);
 
+        string name = RouteName.Literal(metric);
         foreach (AppInsightsComponent component in components)
         {
             if (_active.TryGetValue(component.AppId, out var cached) && now - cached.Read < ActiveUsersLifetime) continue;
 
-            string role = component.RoleClause.Length == 0 ? "" : " " + component.RoleClause;
             try
             {
                 // Without the role filter: the count is emitted by whichever service runs the job
                 // that makes it, which is seldom the one the resource is watched for, and the
                 // metric's name already says what it is.
-                if (metric.Length > 0)
-                {
-                    string name = RouteName.Literal(metric);
-                    QueryTable latest = await client.QueryAsync(component.AppId, $"""
-                        customMetrics
-                        | where timestamp > ago(3d) and name == {name}
-                        | extend window = tostring(customDimensions["window"])
-                        | summarize arg_max(timestamp, value) by window
-                        """, ct);
-                    QueryTable perDay = await client.QueryAsync(component.AppId, $"""
-                        customMetrics
-                        | where timestamp >= startofday(ago(59d))
-                            and name == {name} and tostring(customDimensions["window"]) == "1d"
-                        | summarize users = max(value) by day = bin(timestamp, 1d)
-                        | order by day asc
-                        """, ct);
-
-                    if (FromMetric(component.DisplayName, latest, perDay, now) is { } exact)
-                    {
-                        _active[component.AppId] = (now, exact);
-                        continue;
-                    }
-                }
-
-                QueryTable totals = await client.QueryAsync(component.AppId, $"""
-                    requests
-                    | where timestamp > ago(60d) and isnotempty(user_AuthenticatedId){role}
-                    | summarize d1 = count_distinctif(user_AuthenticatedId, timestamp > ago(1d)),
-                                d7 = count_distinctif(user_AuthenticatedId, timestamp > ago(7d)),
-                                d30 = count_distinctif(user_AuthenticatedId, timestamp > ago(30d)),
-                                d60 = count_distinct(user_AuthenticatedId)
+                QueryTable latest = await client.QueryAsync(component.AppId, $"""
+                    customMetrics
+                    | where timestamp > ago(3d) and name == {name}
+                    | extend window = tostring(customDimensions["window"])
+                    | summarize arg_max(timestamp, value) by window
                     """, ct);
-                QueryTable days = await client.QueryAsync(component.AppId, $"""
-                    requests
-                    | where timestamp >= startofday(ago(60d)) and timestamp < startofday(now()) and isnotempty(user_AuthenticatedId){role}
-                    | summarize users = count_distinct(user_AuthenticatedId) by day = bin(timestamp, 1d)
+                QueryTable perDay = await client.QueryAsync(component.AppId, $"""
+                    customMetrics
+                    | where timestamp >= startofday(ago(59d))
+                        and name == {name} and tostring(customDimensions["window"]) == "1d"
+                    | summarize users = max(value) by day = bin(timestamp, 1d)
                     | order by day asc
                     """, ct);
 
-                IReadOnlyList<string> row = totals.Rows.Count == 0 ? [] : totals.Rows[0];
-                (List<int?> daily, DateOnly first) = ByDay(days, now);
-
-                _active[component.AppId] = (now, new ActiveUsers(
-                    component.DisplayName, "signed in",
-                    (int)Number(row, totals.IndexOf("d1")), (int)Number(row, totals.IndexOf("d7")), (int)Number(row, totals.IndexOf("d30")),
-                    daily, first, (int)Number(row, totals.IndexOf("d60"))));
+                _active[component.AppId] = (now, FromMetric(component.DisplayName, latest, perDay, now));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Log.Error($"Could not read the signed-in users of {component.DisplayName}: {ex.Message}");
+                Log.Error($"Could not read the logins of {component.DisplayName}: {ex.Message}");
             }
         }
     }

@@ -10,10 +10,9 @@ public sealed class AgentActiveUsers
     public string Source { get; set; } = "";
 
     /// <summary>
-    /// What one of them is: "devices" (Sentry sessions), "signed in" (authenticated users on the
-    /// server, once per person) or "logged in" (the server's own count of people who logged in,
-    /// quick login included, over the 24 hours, 7 or 30 days before its daily run; reopening an
-    /// app that is still signed in is not counted).
+    /// What one of them is: "devices" (Sentry sessions) or "logged in" (the server's own count
+    /// of people who logged in, once per person, quick login included, over the 24 hours, 7 or 30
+    /// days before its daily run; reopening an app that is still signed in is not counted).
     /// </summary>
     public string Counts { get; set; } = "";
 
