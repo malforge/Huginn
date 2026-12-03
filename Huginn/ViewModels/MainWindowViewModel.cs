@@ -327,7 +327,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     /// <summary>The deploy tag prefixes, comma separated as typed.</summary>
     [ObservableProperty] private string _deployTagPrefixesText = "";
 
-    /// <summary>The server's exact active-people gauge, if it emits one.</summary>
+    /// <summary>The server's exact gauge of people who logged in, if it emits one.</summary>
     [ObservableProperty] private string _activeUsersMetric = "";
 
     /// <summary>Result codes that mean the caller gave up, comma separated as typed.</summary>

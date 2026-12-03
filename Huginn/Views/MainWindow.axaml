@@ -182,7 +182,7 @@
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                             <TextBlock Grid.Row="2" Margin="0,6,0,0" FontSize="11" Opacity="0.6" TextWrapping="Wrap"
-                                       Text="Signed in counts each person once. A device count is per day and week only: a reinstall makes a new device."/>
+                                       Text="Signed in and logged in count each person once. Logged in is the server's own count of logins, quick login included, over the 24 hours, 7 or 30 days before its daily run early in the UTC morning; reopening an app that is still signed in is not a login. A device count is per day and week only: a reinstall makes a new device."/>
                         </Grid>
                         </ToolTip>
                     </ToolTip.Tip>
@@ -607,7 +607,7 @@
                                     <TextBlock Classes="fieldlabel" Text="Active people metric"/>
                                     <TextBox Text="{Binding ActiveUsersMetric}" PlaceholderText="e.g. app.active_users"/>
                                     <TextBlock Classes="pagenote" TextWrapping="Wrap"
-                                               Text="A gauge the server emits with its own count of active people, tagged window 1d, 7d or 30d. Metrics are not sampled, so where it exists it replaces counting sampled requests."/>
+                                               Text="A gauge the server emits with its own count of people who logged in, tagged window 1d, 7d or 30d. Metrics are not sampled, so where it exists it replaces counting sampled requests."/>
 
                                     <TextBlock Classes="fieldlabel" Text="Codes that mean the caller gave up"/>
                                     <TextBox Text="{Binding CallerGaveUpCodesText}" PlaceholderText="e.g. 499"/>

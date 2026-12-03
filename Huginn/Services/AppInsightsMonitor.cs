@@ -323,7 +323,7 @@ public sealed class AppInsightsMonitor
     /// that fails keeps its last reading.
     /// </summary>
     /// <param name="metric">
-    /// The name of a gauge the server emits with its own count of active people, at least daily,
+    /// The name of a gauge the server emits with its own count of people who logged in, at least daily,
     /// tagged window 1d, 7d or 30d. Counted from the server's own records, it is exact where the
     /// requests are sampled, so a resource that has it is read from it instead. Empty for none.
     /// </param>
@@ -354,7 +354,7 @@ public sealed class AppInsightsMonitor
                         """, ct);
                     QueryTable perDay = await client.QueryAsync(component.AppId, $"""
                         customMetrics
-                        | where timestamp >= startofday(ago(60d)) and timestamp < startofday(now())
+                        | where timestamp >= startofday(ago(59d))
                             and name == {name} and tostring(customDimensions["window"]) == "1d"
                         | summarize users = max(value) by day = bin(timestamp, 1d)
                         | order by day asc
@@ -398,9 +398,16 @@ public sealed class AppInsightsMonitor
     }
 
     /// <summary>
-    /// The server's own count of active people, from the newest value of each window and the 1d
-    /// window's value per day. Null when the server has not emitted it lately.
+    /// The server's own count of people who logged in, from the newest value of each window and
+    /// the 1d window's value per day. Null when the server has not emitted it lately.
     /// </summary>
+    /// <remarks>
+    /// Each window trails the moment the job ran, early in the UTC day, so a 1d value emitted on
+    /// one day is the day before, and is drawn there. Until today's run, the newest day is the one
+    /// before yesterday. A login is counted, quick login included; reopening an app that is still
+    /// signed in is not.
+    /// </remarks>
+    /// <param name="perDay">The 1d values by the day they were emitted, today's included.</param>
     public static ActiveUsers? FromMetric(string source, QueryTable latest, QueryTable perDay, DateTimeOffset now)
     {
         int windowAt = latest.IndexOf("window"), valueAt = latest.IndexOf("value");
@@ -408,10 +415,11 @@ public sealed class AppInsightsMonitor
         foreach (IReadOnlyList<string> row in latest.Rows) windows[Text(row, windowAt)] = (int)Number(row, valueAt);
         if (windows.Count == 0) return null;
 
-        (List<int?> daily, DateOnly first) = ByDay(perDay, now);
+        (List<int?> daily, DateOnly emitted) = ByDay(perDay, now.AddDays(1));
+        if (daily.Count > 0 && daily[^1] is null) daily.RemoveAt(daily.Count - 1);
 
         int? Window(string w) => windows.TryGetValue(w, out int n) ? n : null;
-        return new ActiveUsers(source, "people", Window("1d"), Window("7d"), Window("30d"), daily, first,
+        return new ActiveUsers(source, "logged in", Window("1d"), Window("7d"), Window("30d"), daily, emitted.AddDays(-1),
             CountsPeopleOverTime: true, Exact: true);
     }
 

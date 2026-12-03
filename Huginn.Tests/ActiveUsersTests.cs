@@ -53,7 +53,7 @@ public sealed class ActiveUsersTests
     }
 
     [Fact]
-    public void The_servers_own_count_is_read_as_exact_people_by_window_and_by_day()
+    public void The_servers_own_count_is_read_as_exact_logins_by_window_and_by_day()
     {
         QueryTable latest = new(["window", "timestamp", "value"],
         [
@@ -61,18 +61,33 @@ public sealed class ActiveUsersTests
             ["7d", "2026-12-02T06:00:00Z", "63010"],
             ["30d", "2026-12-02T06:00:00Z", "88412"],
         ]);
+        // By the day each value was emitted. The job runs early in the day, so its 1d value
+        // is the day before: the 28120 emitted this morning is yesterday's.
         QueryTable perDay = new(["day", "users"],
         [
-            ["2026-11-30T00:00:00Z", "13200"],
-            ["2026-12-01T00:00:00Z", "28120"],
+            ["2026-12-01T00:00:00Z", "13200"],
+            ["2026-12-02T00:00:00Z", "28120"],
         ]);
 
         ActiveUsers people = AppInsightsMonitor.FromMetric("server", latest, perDay, new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero))!;
 
         Assert.True(people.Exact);
+        Assert.Equal("logged in", people.Counts);
         Assert.Equal(88412, people.Last30d);
         Assert.Equal([13200, 28120], people.Daily);
         Assert.Equal((88412, 3), people.Reach);
+        Assert.Equal(new DateOnly(2026, 11, 30), people.FirstDay);
+    }
+
+    [Fact]
+    public void Before_todays_run_the_count_ends_the_day_before_yesterday_rather_than_on_a_gap()
+    {
+        QueryTable latest = new(["window", "timestamp", "value"], [["1d", "2026-12-01T03:05:00Z", "13200"]]);
+        QueryTable perDay = new(["day", "users"], [["2026-12-01T00:00:00Z", "13200"]]);
+
+        ActiveUsers people = AppInsightsMonitor.FromMetric("server", latest, perDay, new DateTimeOffset(2026, 12, 2, 2, 0, 0, TimeSpan.Zero))!;
+
+        Assert.Equal([13200], people.Daily);
         Assert.Equal(new DateOnly(2026, 11, 30), people.FirstDay);
     }
 

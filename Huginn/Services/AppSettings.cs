@@ -98,7 +98,7 @@ public sealed partial class AppSettings
     public Dictionary<string, DateTimeOffset> ReleasedFixesSeen { get; set; } = [];
 
     /// <summary>
-    /// A gauge the server emits with its own exact count of active people, tagged window 1d, 7d
+    /// A gauge the server emits with its own exact count of people who logged in, tagged window 1d, 7d
     /// or 30d, read from customMetrics in place of counting sampled requests. Empty for none.
     /// </summary>
     public string ActiveUsersMetric { get; set; } = "";
