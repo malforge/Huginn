@@ -22,16 +22,34 @@ public sealed partial class PullRequestItem : ObservableObject
     public bool IsAutoCompleteSet { get; init; }
     public bool IsDraft { get; init; }
 
-    /// <summary>User has acknowledged this PR — kept in the list but excluded from the badge.</summary>
+    /// <summary>The source branch's newest commit, which an agent's ready mark has to name.</summary>
+    public string HeadCommit { get; init; } = "";
+
+    /// <summary>Azure DevOps' trial merge: succeeded, conflicts, queued, and so on. Empty when not given.</summary>
+    public string MergeStatus { get; init; } = "";
+
+    /// <summary>An agent's word that this is ready to merge, set only while it still holds.</summary>
+    public ReadyMark? ReadyMark { get; set; }
+
+    /// <summary>Why an agent's mark on this no longer holds. Null when there is no mark, or it holds.</summary>
+    public string? ReadyDropped { get; set; }
+
+    /// <summary>Who marked it ready, and what they want known, for the card.</summary>
+    /// <remarks>Shown under a heading that already says ready to merge, so it leaves that out.</remarks>
+    public string ReadyLine => ReadyMark is not { } mark ? ""
+        : mark.Note.Length == 0 ? $"says {mark.Agent}"
+        : $"{mark.Agent}: {mark.Note}";
+
+    /// <summary>User has acknowledged this PR: kept in the list but excluded from the badge.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AcknowledgeTooltip))]
     private bool _isAcknowledged;
 
     public string AcknowledgeTooltip => IsAcknowledged
-        ? "Unacknowledge — bring back into the badge"
-        : "Acknowledge — hide from the badge until something changes";
+        ? "Unacknowledge: bring back into the badge"
+        : "Acknowledge: hide from the badge until something changes";
 
-    /// <summary>Computed during categorization — set when the current user has voted approved/approved-with-suggestions.</summary>
+    /// <summary>Computed during categorization: set when the current user has voted approved/approved-with-suggestions.</summary>
     public bool IsApprovedByMe { get; set; }
 
     public string PipelineIcon => PipelineStatus switch

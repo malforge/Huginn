@@ -34,6 +34,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public AppSettings Settings => _settings;
 
     // Priority-ordered sections
+    public ObservableCollection<PullRequestItem> ReadyToMergePrs { get; } = [];
     public ObservableCollection<PullRequestItem> FailedValidationPrs { get; } = [];
     public ObservableCollection<PullRequestItem> UnstaffedPrs { get; } = [];
     public ObservableCollection<PullRequestItem> AutoCompleteOffPrs { get; } = [];
@@ -229,6 +230,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [NotifyPropertyChangedFor(nameof(HasConnectionError))]
     private string? _connectionError;
     public bool HasConnectionError => !string.IsNullOrEmpty(ConnectionError);
+    [ObservableProperty] private bool _hasReadyToMerge;
     [ObservableProperty] private bool _hasFailedValidation;
     [ObservableProperty] private bool _hasUnstaffedPrs;
     [ObservableProperty] private bool _hasAutoCompleteOffPrs;
@@ -764,6 +766,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         _lastPollResult = null;
         _adoLastPolled = null;
+        ReadyToMergePrs.Clear();
         FailedValidationPrs.Clear();
         UnstaffedPrs.Clear();
         AutoCompleteOffPrs.Clear();
@@ -773,6 +776,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         RetryingBuilds.Clear();
         AcknowledgedPrs.Clear();
         AcknowledgedBuilds.Clear();
+        HasReadyToMerge = false;
         HasFailedValidation = false;
         HasUnstaffedPrs = false;
         HasAutoCompleteOffPrs = false;
@@ -1278,6 +1282,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 Source(AppInsightsStatus, _serviceLastPolled),
             ],
             [
+                new("ready-to-merge", ReadyToMergePrs),
                 new("failed-validation", FailedValidationPrs),
                 new("missing-reviewers", UnstaffedPrs),
                 new("autocomplete-off", AutoCompleteOffPrs),
@@ -2309,9 +2314,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             pr.IsAcknowledged = _settings.IsPrAcknowledged(pr.PullRequestId);
         foreach (var b in result.MyFailedBuilds.Concat(result.WatchedPipelineFailures))
             b.IsAcknowledged = _settings.IsBuildAcknowledged(b.Id);
+        ReadyToMerge.Apply(result.ReviewPrs.Concat(result.UnstaffedPrs).Concat(result.StaffedMyPrs),
+            ReadyToMergeStore.Read());
 
         var cats = PrCategorizationService.Categorize(result, ShowApproved);
 
+        ReadyToMergePrs.Clear();
         FailedValidationPrs.Clear();
         UnstaffedPrs.Clear();
         AutoCompleteOffPrs.Clear();
@@ -2324,6 +2332,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         // Acknowledged items get pulled out of their priority sections and shown in a dedicated
         // neutral section at the bottom: preserves visibility but drops the urgency styling.
+        AddPrs(cats.ReadyToMerge, ReadyToMergePrs);
         AddPrs(cats.FailedValidation, FailedValidationPrs);
         AddPrs(cats.Unstaffed, UnstaffedPrs);
         AddPrs(cats.AutoCompleteOff, AutoCompleteOffPrs);
@@ -2346,6 +2355,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 FailedBuilds.Add(build);
         }
 
+        HasReadyToMerge = ReadyToMergePrs.Count > 0;
         HasFailedValidation = FailedValidationPrs.Count > 0;
         HasUnstaffedPrs = UnstaffedPrs.Count > 0;
         HasAutoCompleteOffPrs = AutoCompleteOffPrs.Count > 0;
@@ -2358,6 +2368,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         UpdateBadge();
         RefreshPaneStatuses();
+        AnnounceReadyToMerge(cats.ReadyToMerge);
 
         // Drop acknowledgements for items that have aged out of poll results.
         var alivePrIds = result.ReviewPrs.Concat(result.UnstaffedPrs).Concat(result.StaffedMyPrs)
@@ -2477,7 +2488,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private int AdoAttentionCount()
     {
         // Acknowledged items live in their own collection now, so priority lists are inherently non-acked.
-        var prBadge = FailedValidationPrs.Count(p => !p.IsApprovedByMe)
+        var prBadge = ReadyToMergePrs.Count
+                    + FailedValidationPrs.Count(p => !p.IsApprovedByMe)
                     + UnstaffedPrs.Count(p => !p.IsApprovedByMe)
                     + AutoCompleteOffPrs.Count
                     + ReadyToReviewPrs.Count(p => !p.IsApprovedByMe);
@@ -2524,6 +2536,34 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             // A poll already under way when the source was turned off.
             if (AdoEnabled) HandlePollResult(result);
         });
+
+    /// <summary>The marks already announced, by pull request and head, so each is announced once.</summary>
+    private readonly HashSet<(int Id, string Head)> _announcedReady = [];
+
+    private readonly DateTimeOffset _started = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// A notification for each pull request newly marked ready to merge. Marks set before this
+    /// run started were announced by the run that saw them, so a restart repeats none.
+    /// </summary>
+    private void AnnounceReadyToMerge(IEnumerable<PullRequestItem> ready)
+    {
+        List<PullRequestItem> fresh = [.. ready.Where(p => p.ReadyMark is { } mark
+            && mark.MarkedAt >= _started && _announcedReady.Add((p.PullRequestId, mark.Head)))];
+        if (fresh.Count == 0 || !NotifyPullRequests || !AdoEnabled) return;
+
+        string web = _settings.GetWebBaseUrl();
+        if (fresh.Count == 1)
+        {
+            PullRequestItem pr = fresh[0];
+            _notifications.ShowSummary("✅ Ready to merge", $"!{pr.PullRequestId} {pr.Title}",
+                pr.ReadyLine, pr.DevOpsUrl(web));
+            return;
+        }
+
+        _notifications.ShowSummary("✅ Ready to merge", $"{fresh.Count} pull requests",
+            Listing(fresh.Select(p => $"!{p.PullRequestId} {p.Title}"), fresh.Count), "");
+    }
 
     private void OnNewPullRequestsDetected(List<PullRequestItem> prs)
         => Dispatcher.UIThread.Post(() =>

@@ -198,7 +198,9 @@ The tools:
 | `huginn_crashes` | Sentry issues, most people reached in the last 14 days first, or over all time. |
 | `huginn_services` | Application Insights findings, most severe first. |
 | `huginn_investigate` | Why one finding is happening, over the window Huginn measured. |
+| `huginn_usage` | The numbers behind the strip and the chart, as JSON, for statistics. |
 | `huginn_pull_requests` | The review queues. |
+| `huginn_ready_to_merge` | Marks a pull request ready to merge on the head the agent checked, or takes the mark back. |
 | `huginn_builds` | Failing and retrying builds. |
 | `huginn_refresh` | Asks a running Huginn to poll now, and waits for the result. |
 
@@ -209,8 +211,9 @@ Reading needs no credentials of the agent's own. The HTTP address listens on thi
 answers only a caller presenting the token, since any program on the machine can reach a local
 port. It is served by the running app, so with Huginn closed Claude Code finds nothing there.
 `--mcp` instead reads the file the running app wrote, and exits when the agent disconnects.
-`huginn_refresh` and `huginn_investigate` are the two that talk back, by leaving a request the
-running app picks up. If Huginn is not running, they say so rather than pretending.
+`huginn_refresh`, `huginn_investigate` and `huginn_ready_to_merge` are the ones that talk back, by
+leaving a request or a mark the running app picks up. A mark holds only while the commit it names
+is the pull request's head, so a push drops it without anyone having to remember. If Huginn is not running, they say so rather than pretending.
 
 Set `HUGINN_PROFILE` to keep a second install's settings, credentials and snapshot separate from
 the first. Each profile also gets an HTTP port of its own, so a second copy can run beside the

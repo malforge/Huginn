@@ -10,6 +10,8 @@ namespace Huginn.Services;
 /// </summary>
 public sealed class CategorizedPrs
 {
+    /// <summary>Marked ready to merge by an agent, on the head they still have.</summary>
+    public List<PullRequestItem> ReadyToMerge { get; init; } = [];
     public required List<PullRequestItem> FailedValidation { get; init; }
     public required List<PullRequestItem> Unstaffed { get; init; }
     public required List<PullRequestItem> AutoCompleteOff { get; init; }
@@ -18,10 +20,12 @@ public sealed class CategorizedPrs
     public required int ApprovedByMeCount { get; init; }
 
     /// <summary>
-    /// Badge count: actionable items only — excludes acknowledged items, approved-by-me PRs, and own PRs.
+    /// Badge count: actionable items only. Excludes acknowledged items, approved-by-me PRs, and own PRs
+    /// other than those ready to merge or needing a fix.
     /// </summary>
     public int BadgeCount =>
-        FailedValidation.Count(p => !p.IsAcknowledged && !p.IsApprovedByMe)
+        ReadyToMerge.Count(p => !p.IsAcknowledged)
+        + FailedValidation.Count(p => !p.IsAcknowledged && !p.IsApprovedByMe)
         + Unstaffed.Count(p => !p.IsAcknowledged && !p.IsApprovedByMe)
         + AutoCompleteOff.Count(p => !p.IsAcknowledged)
         + ReadyToReview.Count(p => !p.IsAcknowledged && !p.IsApprovedByMe);
@@ -54,33 +58,42 @@ public static class PrCategorizationService
         var autoCompleteOff = new List<PullRequestItem>();
         var readyToReview = new List<PullRequestItem>();
         var myActive = new List<PullRequestItem>();
+        var readyToMerge = new List<PullRequestItem>();
 
-        // Drafts skip every warning/review category — the PR is explicitly not ready,
+        // 0. Ready to merge: an agent says so, and nothing Huginn sees has proved it wrong since.
+        //    The mark is only set while it holds, so a draft or a failed gate never gets here.
+        foreach (var pr in result.ReviewPrs.Concat(result.UnstaffedPrs).Concat(result.StaffedMyPrs))
+        {
+            if (pr.ReadyMark is not null && classified.Add(pr.PullRequestId))
+                readyToMerge.Add(pr);
+        }
+
+        // Drafts skip every warning/review category: the PR is explicitly not ready,
         // so "missing reviewers", "no autocomplete", and "awaiting review" don't apply.
         // My drafts fall through to MyActive below; others' drafts get dropped.
 
-        // 1. Failed validation — only from PRs still my responsibility
+        // 1. Failed validation: only from PRs still my responsibility
         foreach (var pr in activeReviewPrs.Concat(result.UnstaffedPrs).Concat(result.StaffedMyPrs))
         {
             if (!pr.IsDraft && pr.PipelineStatus == PipelineState.Failed && classified.Add(pr.PullRequestId))
                 failedValidation.Add(pr);
         }
 
-        // 2. Unstaffed — my PRs with no reviewers (not already in failed)
+        // 2. Unstaffed: my PRs with no reviewers (not already in failed)
         foreach (var pr in result.UnstaffedPrs)
         {
             if (!pr.IsDraft && classified.Add(pr.PullRequestId))
                 unstaffed.Add(pr);
         }
 
-        // 3. Autocomplete off — my staffed PRs that aren't set to autocomplete (risk of being forgotten)
+        // 3. Autocomplete off: my staffed PRs that aren't set to autocomplete (risk of being forgotten)
         foreach (var pr in result.StaffedMyPrs)
         {
             if (!pr.IsDraft && !pr.IsAutoCompleteSet && classified.Add(pr.PullRequestId))
                 autoCompleteOff.Add(pr);
         }
 
-        // 4. Ready to review — remaining active review PRs
+        // 4. Ready to review: remaining active review PRs
         foreach (var pr in activeReviewPrs)
         {
             if (!pr.IsDraft && classified.Add(pr.PullRequestId))
@@ -97,7 +110,7 @@ public static class PrCategorizationService
             }
         }
 
-        // 5. My active PRs — own PRs (incl. my drafts) not already shown above
+        // 5. My active PRs: own PRs (incl. my drafts) not already shown above
         foreach (var pr in result.UnstaffedPrs.Concat(result.StaffedMyPrs))
         {
             if (classified.Add(pr.PullRequestId))
@@ -106,6 +119,7 @@ public static class PrCategorizationService
 
         return new CategorizedPrs
         {
+            ReadyToMerge = readyToMerge,
             FailedValidation = failedValidation,
             Unstaffed = unstaffed,
             AutoCompleteOff = autoCompleteOff,

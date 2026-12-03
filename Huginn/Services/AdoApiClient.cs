@@ -35,7 +35,7 @@ public sealed class AdoApiClient : IDisposable
 
     public async Task<string> GetMyProfileIdAsync(CancellationToken ct = default)
     {
-        // connectiondata is preview-only at all API versions — this is permanent, not actually "beta"
+        // connectiondata is preview-only at all API versions; this is permanent, not actually "beta"
         var url = $"https://dev.azure.com/{Uri.EscapeDataString(_org)}/_apis/connectiondata?api-version=7.0-preview";
         Log.Info($"GET {url}");
         var resp = await _http.GetAsync(url, ct);
@@ -127,6 +127,14 @@ public sealed class AdoApiClient : IDisposable
                 var autoCompleteSet = pr.TryGetProperty("autoCompleteSetBy", out var ac)
                                       && ac.ValueKind == JsonValueKind.Object;
                 var isDraft = pr.TryGetProperty("isDraft", out var draft) && draft.GetBoolean();
+                var head = pr.TryGetProperty("lastMergeSourceCommit", out var source)
+                           && source.ValueKind == JsonValueKind.Object
+                           && source.TryGetProperty("commitId", out var commit)
+                    ? commit.GetString() ?? ""
+                    : "";
+                var mergeStatus = pr.TryGetProperty("mergeStatus", out var merge) && merge.ValueKind == JsonValueKind.String
+                    ? merge.GetString() ?? ""
+                    : "";
 
                 result.Add(new PullRequestItem
                 {
@@ -140,6 +148,8 @@ public sealed class AdoApiClient : IDisposable
                     Reviewers = reviewers,
                     IsAutoCompleteSet = autoCompleteSet,
                     IsDraft = isDraft,
+                    HeadCommit = head,
+                    MergeStatus = mergeStatus,
                 });
             }
         }
@@ -154,7 +164,7 @@ public sealed class AdoApiClient : IDisposable
 
     public async Task EnrichWithPipelineStatusAsync(List<PullRequestItem> prs, CancellationToken ct = default)
     {
-        // We need the project ID (GUID) for policy evaluations — fetch once
+        // We need the project ID (GUID) for policy evaluations: fetch once
         if (string.IsNullOrEmpty(_projectId))
         {
             var projUrl = $"https://dev.azure.com/{Uri.EscapeDataString(_org)}/_apis/projects/{Uri.EscapeDataString(_project)}?api-version=7.0";

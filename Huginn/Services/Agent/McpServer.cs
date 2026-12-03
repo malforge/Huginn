@@ -198,9 +198,35 @@ public static class McpServer
             new JsonObject
             {
                 ["queue"] = Prop("string",
-                    "Filter: awaiting-review, missing-reviewers, failed-validation, "
-                    + "autocomplete-off, mine or acknowledged."),
+                    "Filter: ready-to-merge, awaiting-review, missing-reviewers, "
+                    + "failed-validation, autocomplete-off, mine or acknowledged."),
             }),
+
+        Tool("huginn_ready_to_merge",
+            "Tell the person merging that a pull request is ready to merge, by your own "
+            + "checks, on the head you checked. Huginn lists it first, counts it on its badge "
+            + "and notifies them once. The mark holds only while that commit is the head: a "
+            + "push, a failed gate, a merge conflict or a return to draft drops it, and you mark "
+            + "the new head again once it is ready. Call with ready false to take a mark back, "
+            + "as when a review finding turns up after all. Only pull requests Huginn tracks can "
+            + "be marked: see huginn_pull_requests. Waits for Huginn to read the pull request "
+            + "again and says whether it shows the mark.",
+            new JsonObject
+            {
+                ["pullRequestId"] = Prop("integer", "The pull request, e.g. 57667."),
+                ["agent"] = Prop("string",
+                    "Who says so, as the person merging knows you, e.g. \"Lily (agent-2)\"."),
+                ["head"] = Prop("string",
+                    "The source commit you checked, in full or at least 7 characters. Required "
+                    + "unless ready is false."),
+                ["note"] = Prop("string",
+                    "Anything they should know before merging, in one line, e.g. \"fallback "
+                    + "review in place of CodeRabbit\". Leave out for nothing."),
+                ["ready"] = Prop("boolean", "False takes the mark back. Default true."),
+                ["waitSeconds"] = Prop("integer",
+                    $"How long to wait for Huginn. Default 30, at most {MaxWait}."),
+            },
+            new JsonArray("pullRequestId", "agent")),
 
         Tool("huginn_investigate",
             "Why one service finding is happening rather than that it is: the result codes "
@@ -279,6 +305,7 @@ public static class McpServer
             "huginn_pull_requests" => Text(freshness + gap + PullRequests(snapshot, args)),
             "huginn_builds" => Text(freshness + gap + Dump(Array(snapshot, "builds"))),
             "huginn_investigate" => Text(Investigate(snapshot, args)),
+            "huginn_ready_to_merge" => Text(MarkReady(snapshot, args)),
             _ => Text($"Unknown tool '{name}'."),
         };
     }
@@ -721,6 +748,77 @@ public static class McpServer
             .Where(pr => queue.Length == 0
                          || string.Equals(Str(pr, "queue"), queue, StringComparison.OrdinalIgnoreCase))
             .Select(pr => pr?.DeepClone())]);
+    }
+
+    /// <summary>
+    /// Sets or withdraws an agent's ready-to-merge mark, then has the running Huginn read the pull
+    /// request again, so the answer says what it now shows rather than what was asked for.
+    /// </summary>
+    private static string MarkReady(JsonNode snapshot, JsonObject args)
+    {
+        int id = Count(args, "pullRequestId", 0);
+        string agent = (args["agent"]?.ToString() ?? "").Trim();
+        string head = (args["head"]?.ToString() ?? "").Trim();
+        string note = (args["note"]?.ToString() ?? "").Trim().ReplaceLineEndings(" ");
+        bool ready = args["ready"]?.GetValueKind() != JsonValueKind.False;
+
+        if (id == 0) return "Name the pull request by its number, as pullRequestId.";
+        if (agent.Length == 0) return "Say who you are, as agent, so the person merging knows whose word it is.";
+
+        JsonArray prs = Array(snapshot, "pullRequests");
+        if (!prs.Any(pr => Num(pr, "id") == id))
+        {
+            return $"Huginn does not track !{id}, so it has nowhere to show the mark. It tracks the "
+                   + "pull requests its user created or is asked to review; if !" + id + " is one "
+                   + "and was opened moments ago, call huginn_refresh and try again.";
+        }
+
+        if (!ready)
+        {
+            bool had = ReadyToMergeStore.Unmark(id);
+            return had ? $"Took back the mark on !{id}." + Reread(id, args, withdrawn: true)
+                       : $"!{id} had no ready mark to take back.";
+        }
+
+        if (head.Length < ReadyToMerge.MinimumHead)
+            return $"Give the head you checked as head, at least {ReadyToMerge.MinimumHead} characters of its commit id.";
+
+        HashSet<int> tracked = [.. prs.Select(pr => (int)Num(pr, "id"))];
+        ReadyToMergeStore.Mark(new Models.ReadyMark
+        {
+            PullRequestId = id, Head = head, Agent = agent, Note = note, MarkedAt = DateTimeOffset.UtcNow,
+        }, tracked);
+
+        return $"Marked !{id} ready to merge on {head}, from {agent}." + Reread(id, args, withdrawn: false);
+    }
+
+    /// <summary>What the running Huginn shows of the pull request once it has read it again.</summary>
+    private static string Reread(int id, JsonObject args, bool withdrawn)
+    {
+        int seconds = Wait(args, 30);
+        string before = Str(ReadSnapshot(), "generatedAt");
+        SnapshotStore.RequestRefresh();
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(500);
+            JsonNode? snapshot = ReadSnapshot();
+            string now = Str(snapshot, "generatedAt");
+            if (now.Length == 0 || now == before) continue;
+
+            JsonNode? pr = Array(snapshot!, "pullRequests").FirstOrDefault(p => Num(p, "id") == id);
+            if (pr is null) return $" Huginn no longer lists !{id}: it has probably merged or been abandoned.";
+            if (withdrawn) return " Huginn no longer shows it as ready.";
+
+            string dropped = Str(pr, "readyDropped");
+            if (dropped.Length > 0) return $" Huginn has the mark but does not show it, since {dropped}.";
+            return Str(pr, "queue") == "acknowledged"
+                ? " Huginn shows it, among the pull requests its user has acknowledged."
+                : " Huginn shows it first, as ready to merge.";
+        }
+
+        return $" Huginn did not answer within {seconds}s; the mark is saved and shows when it next reads the pull request.";
     }
 
     private static string Dump(JsonArray items) =>

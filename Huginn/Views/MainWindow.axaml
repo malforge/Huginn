@@ -1014,6 +1014,30 @@
                         <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
                                       VerticalScrollBarVisibility="Auto">
                             <StackPanel>
+                            <!-- 🟢 0. Ready to merge: an agent says so, on the head it still has -->
+                            <Border IsVisible="{Binding HasReadyToMerge}" Margin="4" Padding="10" CornerRadius="6"
+                                    Background="#3322AA44" BorderBrush="#AA22AA44" BorderThickness="1">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="✅ Ready to merge" FontWeight="SemiBold" FontSize="14"
+                                               Foreground="#FF2E9E4F"
+                                               ToolTip.Tip="An agent checked these on their current head. A push, a failed gate, a merge conflict or a return to draft takes them off this list."/>
+                                    <ItemsControl ItemsSource="{Binding ReadyToMergePrs}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="models:PullRequestItem">
+                                                <views:PrCardView DataContext="{Binding}"
+                                                                  AlertNote="{Binding ReadyLine}"
+                                                                  AlertBrush="#FF2E9E4F"
+                                                                  OpenCommand="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).OpenInBrowserCommand}"
+                                                                  AcknowledgeCommand="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).TogglePrAcknowledgedCommand}"
+                                                                  CopyLinkCommand="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).CopyPrLinkCommand}"
+                                                                  CopyReferenceCommand="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).CopyPrReferenceCommand}"
+                                                                  CopyTitleCommand="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).CopyPrTitleCommand}"/>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+
                             <!-- 🔴 1. Failed validation (highest priority) -->
                             <Border IsVisible="{Binding HasFailedValidation}" Margin="4" Padding="10" CornerRadius="6"
                                     Background="#44FF2200" BorderBrush="#AAFF2200" BorderThickness="1">

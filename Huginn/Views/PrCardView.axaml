@@ -115,6 +115,7 @@
                                Text="{Binding #root.AlertNote}"
                                Foreground="{Binding #root.AlertBrush}"
                                TextTrimming="CharacterEllipsis"
+                               ToolTip.Tip="{Binding #root.AlertNote}"
                                IsVisible="{Binding #root.AlertNote,
                                            Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                 </Grid>
