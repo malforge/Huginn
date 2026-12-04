@@ -95,9 +95,10 @@ public static class SnapshotBuilder
                     IsDraft = pr.IsDraft,
                     Head = pr.HeadCommit,
                     MergeStatus = pr.MergeStatus,
-                    ReadyBy = pr.ReadyMark?.Agent,
-                    ReadyNote = pr.ReadyMark is { Note.Length: > 0 } mark ? mark.Note : null,
-                    ReadyDropped = pr.ReadyDropped,
+                    ReadyToComplete = pr.IsReadyToComplete,
+                    WaitingOn = pr.ReadyWaitingOn.Count > 0 ? [.. pr.ReadyWaitingOn] : null,
+                    Unpassed = pr.Policies.Where(p => p.IsBlocking && !p.Passed).Select(p => $"{p.Label}: {p.Status}").ToList()
+                        is { Count: > 0 } unpassed ? unpassed : null,
                     Votes = pr.VoteSummary,
                     Pipeline = pr.PipelineLabel,
                     Url = pr.DevOpsUrl(webBaseUrl),

@@ -145,6 +145,13 @@ public sealed partial class AppSettings
     public List<string> DeployTagPrefixes { get; set; } = [];
 
     /// <summary>
+    /// Branch policies, by type or name, that one of your pull requests may still be waiting on
+    /// and count as ready to complete, e.g. "Minimum number of reviewers" for a team that
+    /// arranges votes itself. Empty for Azure DevOps' own meaning: every blocking policy passed.
+    /// </summary>
+    public List<string> ReadyMayWaitOn { get; set; } = [];
+
+    /// <summary>
     /// Sentry issues the user has muted, keyed by issue id, holding how big each was at the time.
     /// </summary>
     public Dictionary<string, SentryAcknowledgement> MutedSentryIssues { get; set; } = [];
@@ -664,6 +671,7 @@ public sealed partial class AppSettings
             CallerGaveUpCodes = CallerGaveUpCodes,
             DeployRepository = DeployRepository,
             DeployTagPrefixes = DeployTagPrefixes,
+            ReadyMayWaitOn = ReadyMayWaitOn,
             MutedSentryIssues = MutedSentryIssues,
             FlaggedSentryIssues = FlaggedSentryIssues,
             KnownSentryIssues = KnownSentryIssues,
@@ -746,6 +754,7 @@ public sealed partial class AppSettings
                 CallerGaveUpCodes = dto.CallerGaveUpCodes ?? [499],
                 DeployRepository = dto.DeployRepository ?? "",
                 DeployTagPrefixes = dto.DeployTagPrefixes ?? [],
+                ReadyMayWaitOn = dto.ReadyMayWaitOn ?? [],
                 MutedSentryIssues = dto.MutedSentryIssues ?? [],
                 FlaggedSentryIssues = dto.FlaggedSentryIssues ?? [],
                 KnownSentryIssues = dto.KnownSentryIssues ?? [],
@@ -817,6 +826,7 @@ public sealed partial class AppSettings
         public List<int>? CallerGaveUpCodes { get; set; }
         public string? DeployRepository { get; set; }
         public List<string>? DeployTagPrefixes { get; set; }
+        public List<string>? ReadyMayWaitOn { get; set; }
         public Dictionary<string, SentryAcknowledgement>? MutedSentryIssues { get; set; }
         public Dictionary<string, string>? FlaggedSentryIssues { get; set; }
         public List<string>? KnownSentryIssues { get; set; }

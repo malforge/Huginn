@@ -10,7 +10,7 @@ namespace Huginn.Services;
 /// </summary>
 public sealed class CategorizedPrs
 {
-    /// <summary>Marked ready to merge by an agent, on the head they still have.</summary>
+    /// <summary>My own, ready to complete: see <see cref="Services.ReadyToComplete"/>.</summary>
     public List<PullRequestItem> ReadyToMerge { get; init; } = [];
     public required List<PullRequestItem> FailedValidation { get; init; }
     public required List<PullRequestItem> Unstaffed { get; init; }
@@ -60,11 +60,11 @@ public static class PrCategorizationService
         var myActive = new List<PullRequestItem>();
         var readyToMerge = new List<PullRequestItem>();
 
-        // 0. Ready to merge: an agent says so, and nothing Huginn sees has proved it wrong since.
-        //    The mark is only set while it holds, so a draft or a failed gate never gets here.
-        foreach (var pr in result.ReviewPrs.Concat(result.UnstaffedPrs).Concat(result.StaffedMyPrs))
+        // 0. Ready to complete: my own, which Azure DevOps would let me complete. Another's that is
+        //    ready but for my vote is waiting on my review, so it stays there.
+        foreach (var pr in result.UnstaffedPrs.Concat(result.StaffedMyPrs))
         {
-            if (pr.ReadyMark is not null && classified.Add(pr.PullRequestId))
+            if (pr.IsReadyToComplete && classified.Add(pr.PullRequestId))
                 readyToMerge.Add(pr);
         }
 

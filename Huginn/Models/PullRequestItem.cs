@@ -32,17 +32,22 @@ public sealed partial class PullRequestItem : ObservableObject
     /// <summary>Azure DevOps' trial merge: succeeded, conflicts, queued, and so on. Empty when not given.</summary>
     public string MergeStatus { get; init; } = "";
 
-    /// <summary>An agent's word that this is ready to merge, set only while it still holds.</summary>
-    public ReadyMark? ReadyMark { get; set; }
+    /// <summary>Every branch policy as Azure DevOps evaluated it.</summary>
+    public List<PolicyEvaluation> Policies { get; set; } = [];
 
-    /// <summary>Why an agent's mark on this no longer holds. Null when there is no mark, or it holds.</summary>
-    public string? ReadyDropped { get; set; }
+    /// <summary>The evaluations were read. Until they are, nothing is known to have passed.</summary>
+    public bool PoliciesRead { get; set; }
 
-    /// <summary>Who marked it ready, and what they want known, for the card.</summary>
-    /// <remarks>Shown under a heading that already says ready to merge, so it leaves that out.</remarks>
-    public string ReadyLine => ReadyMark is not { } mark ? ""
-        : mark.Note.Length == 0 ? $"says {mark.Agent}"
-        : $"{mark.Agent}: {mark.Note}";
+    /// <summary>Azure DevOps would let it be completed, but for the policies it may still wait on.</summary>
+    public bool IsReadyToComplete { get; set; }
+
+    /// <summary>The policies a ready pull request still waits on, among those it may.</summary>
+    public IReadOnlyList<string> ReadyWaitingOn { get; set; } = [];
+
+    /// <summary>What a ready card says.</summary>
+    public string ReadyLine => !IsReadyToComplete ? ""
+        : ReadyWaitingOn.Count == 0 ? "Can be completed now"
+        : $"Waiting only on {string.Join(", ", ReadyWaitingOn)}";
 
     /// <summary>User has acknowledged this PR: kept in the list but excluded from the badge.</summary>
     [ObservableProperty]

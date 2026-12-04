@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace Huginn.Services.Agent;
 
 /// <summary>A pull request, with the queue it is sitting in.</summary>
@@ -13,7 +15,7 @@ public sealed class AgentPullRequest
 
     public string Age { get; set; } = "";
 
-    /// <summary>Why it is listed: ready-to-merge, awaiting-review, missing-reviewers,
+    /// <summary>Why it is listed: ready-to-complete, awaiting-review, missing-reviewers,
     /// failed-validation (blocked: a failed or stalled gate, or a merge conflict), autocomplete-off,
     /// mine or acknowledged.</summary>
     public string Queue { get; set; } = "";
@@ -26,13 +28,17 @@ public sealed class AgentPullRequest
     /// <summary>Azure DevOps' trial merge, e.g. succeeded or conflicts.</summary>
     public string MergeStatus { get; set; } = "";
 
-    /// <summary>Who marked it ready to merge, while the mark holds.</summary>
-    public string? ReadyBy { get; set; }
+    /// <summary>
+    /// Azure DevOps would let it be completed, but for the policies Huginn's settings let it
+    /// still wait on, which <see cref="WaitingOn"/> names.
+    /// </summary>
+    public bool ReadyToComplete { get; set; }
 
-    public string? ReadyNote { get; set; }
+    /// <summary>The policies a ready pull request still waits on, e.g. "Minimum number of reviewers".</summary>
+    public List<string>? WaitingOn { get; set; }
 
-    /// <summary>A mark an agent set that no longer holds, and why, e.g. "its head is now aa11bb2, not the 9322800 that was checked".</summary>
-    public string? ReadyDropped { get; set; }
+    /// <summary>The blocking policies not passed, by name, e.g. "Comment requirements: rejected".</summary>
+    public List<string>? Unpassed { get; set; }
 
     public string Votes { get; set; } = "";
 

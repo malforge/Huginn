@@ -406,6 +406,20 @@
                                     <TextBlock Classes="pagenote"
                                                Text="Your own failed builds get a card. Whether they also notify is under General, Notifications."/>
 
+                                    <TextBlock Classes="fieldlabel" Text="Policies exempt from Ready to complete" Margin="0,8,0,0"/>
+                                    <TextBlock Classes="pagenote" TextWrapping="Wrap"
+                                               Text="Ready to complete lists your pull requests that have passed every blocking policy. Tick a policy to exempt it: a pull request still waiting on an exempt policy is listed anyway, and its card names what it waits on. Nothing ticked means no exemptions."/>
+                                    <ItemsControl ItemsSource="{Binding ReadyPolicyChoices}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:SelectablePolicy">
+                                                <CheckBox IsChecked="{Binding IsSelected}" Padding="4,0">
+                                                    <TextBlock Text="{Binding Name}" FontSize="12" TextWrapping="Wrap"/>
+                                                </CheckBox>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock Classes="pagenote" TextWrapping="Wrap" Text="{Binding ReadyPolicyStatus}"/>
+
                                     <TextBlock Text="Pipelines" FontSize="12" FontWeight="SemiBold"
                                                Opacity="0.8" Margin="0,8,0,0"/>
                                     <TextBlock Classes="pagenote" Text="Get alerted when these pipelines fail:"/>
@@ -1014,13 +1028,13 @@
                         <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
                                       VerticalScrollBarVisibility="Auto">
                             <StackPanel>
-                            <!-- 🟢 0. Ready to merge: an agent says so, on the head it still has -->
+                            <!-- 🟢 0. Ready to complete: your own, which Azure DevOps would let you complete -->
                             <Border IsVisible="{Binding HasReadyToMerge}" Margin="4" Padding="10" CornerRadius="6"
                                     Background="#3322AA44" BorderBrush="#AA22AA44" BorderThickness="1">
                                 <StackPanel Spacing="6">
-                                    <TextBlock Text="✅ Ready to merge" FontWeight="SemiBold" FontSize="14"
+                                    <TextBlock Text="✅ Ready to complete" FontWeight="SemiBold" FontSize="14"
                                                Foreground="#FF2E9E4F"
-                                               ToolTip.Tip="An agent checked these on their current head. A push, a failed gate, a merge conflict or a return to draft takes them off this list."/>
+                                               ToolTip.Tip="Your pull requests whose blocking policies all passed, with a clean merge, and not drafts: Azure DevOps would let you complete them. Policies they may still wait on, such as a vote, are set under Settings, Azure DevOps."/>
                                     <ItemsControl ItemsSource="{Binding ReadyToMergePrs}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="models:PullRequestItem">

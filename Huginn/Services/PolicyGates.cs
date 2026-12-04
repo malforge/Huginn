@@ -10,22 +10,26 @@ namespace Huginn.Services;
 public static class PolicyGates
 {
     /// <summary>
-    /// The build gates and what they come to. Other policies, a minimum number of reviewers
-    /// among them, are left out: they are people's to arrange, not something a build settles.
+    /// Every policy as evaluated, and from them the build gates and what those come to. The gates
+    /// are builds alone, since the other policies, votes and comments among them, are not
+    /// something a build settles.
     /// </summary>
     /// <remarks>
     /// Azure DevOps reports two stuck gates as queued, alongside one whose build really is
     /// queued: a build that expired, whose context says isExpired, and one never started, whose
     /// context names build 0. Neither moves until someone queues it, so both read as stalled.
     /// </remarks>
-    public static (List<PipelineCheck> Checks, PipelineState State) Read(JsonElement evaluations)
+    public static (List<PipelineCheck> Checks, PipelineState State, List<PolicyEvaluation> Policies) Read(JsonElement evaluations)
     {
         List<PipelineCheck> checks = [];
+        List<PolicyEvaluation> policies = [];
         foreach (JsonElement eval in evaluations.GetProperty("value").EnumerateArray())
         {
             string type = "", name = "";
+            bool blocking = false;
             if (eval.TryGetProperty("configuration", out JsonElement config))
             {
+                blocking = config.TryGetProperty("isBlocking", out JsonElement b) && b.ValueKind == JsonValueKind.True;
                 if (config.TryGetProperty("type", out JsonElement t) && t.TryGetProperty("displayName", out JsonElement dn))
                     type = dn.GetString() ?? "";
                 if (config.TryGetProperty("settings", out JsonElement s) && s.TryGetProperty("displayName", out JsonElement sdn)
@@ -33,22 +37,22 @@ public static class PolicyGates
                     name = sdn.GetString() ?? "";
             }
 
-            if (!type.Contains("Build", StringComparison.OrdinalIgnoreCase)) continue;
-
+            bool build = type.Contains("Build", StringComparison.OrdinalIgnoreCase);
             string status = eval.TryGetProperty("status", out JsonElement st) ? st.GetString() ?? "" : "";
-            if (status == "queued" && eval.TryGetProperty("context", out JsonElement context) && context.ValueKind == JsonValueKind.Object)
+            if (build && status == "queued" && eval.TryGetProperty("context", out JsonElement context) && context.ValueKind == JsonValueKind.Object)
             {
                 if (context.TryGetProperty("isExpired", out JsonElement expired) && expired.ValueKind == JsonValueKind.True)
                     status = "expired";
-                else if (context.TryGetProperty("buildId", out JsonElement build) && build.ValueKind == JsonValueKind.Number
-                         && build.GetInt64() == 0)
+                else if (context.TryGetProperty("buildId", out JsonElement buildId) && buildId.ValueKind == JsonValueKind.Number
+                         && buildId.GetInt64() == 0)
                     status = "not-started";
             }
 
-            checks.Add(new PipelineCheck { Name = name, State = status, Description = $"{type}: {status}" });
+            policies.Add(new PolicyEvaluation(type, name, status, blocking));
+            if (build) checks.Add(new PipelineCheck { Name = name, State = status, Description = $"{type}: {status}" });
         }
 
-        return (checks, Overall(checks));
+        return (checks, Overall(checks), policies);
     }
 
     private static PipelineState Overall(List<PipelineCheck> checks)

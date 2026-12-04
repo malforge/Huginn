@@ -14,7 +14,8 @@ public sealed class PolicyGatesTests
     private static (System.Collections.Generic.List<PipelineCheck> Checks, PipelineState State) Read(params string[] evals)
     {
         using JsonDocument doc = JsonDocument.Parse($$"""{"value":[{{string.Join(",", evals)}}]}""");
-        return PolicyGates.Read(doc.RootElement);
+        var (checks, state, _) = PolicyGates.Read(doc.RootElement);
+        return (checks, state);
     }
 
     private const string Running = """{"buildId":221329,"isExpired":false,"buildIsNotCurrent":false}""";

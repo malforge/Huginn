@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -72,7 +71,6 @@ public static class SnapshotStore
 }
 
 [JsonSerializable(typeof(AgentSnapshot))]
-[JsonSerializable(typeof(List<Huginn.Models.ReadyMark>))]
 [JsonSourceGenerationOptions(
     WriteIndented = true,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,

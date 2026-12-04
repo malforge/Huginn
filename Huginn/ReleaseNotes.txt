@@ -1,3 +1,7 @@
+v.1.9.0
+   - Changed: Ready to complete replaces the ready-to-merge marks agents set. It lists your own pull requests that Azure DevOps would let you complete: every blocking policy passed, a clean merge, and not a draft. A push resets the policies, so it follows the head by itself, and it works the same whichever machine the pull request was pushed from. A team that arranges votes itself can exempt policies, such as the reviewer policies, by ticking them under Settings, Azure DevOps, Policies exempt from Ready to complete; a pull request waiting only on exempt policies is listed too, and its card says what it waits on. Nothing ticked, the default, keeps Azure DevOps' own meaning.
+   - Removed: the huginn_ready_to_merge tool for agents, and the marks it kept. huginn_pull_requests gives readyToComplete and waitingOn for each pull request instead, and unpassed lists its blocking policies that have not passed.
+
 v.1.8.2
    - Fixed: a pull request whose build gate had expired, or had never been started, read "2 gates running" for as long as nobody queued it again, which can be days. It now reads e.g. "2 gates expired" or "1 gate not started", and is listed at the top under Blocked, with those whose gates failed.
    - New: a pull request with a merge conflict is listed under Blocked too, and says so, since that is what keeps it from merging: Azure DevOps runs no gates on it until the conflict is resolved, so "2 gates not started" was only the symptom. The status bar counts those in conflict and those stalled.

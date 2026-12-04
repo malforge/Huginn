@@ -200,7 +200,8 @@ public sealed class AdoApiClient : IDisposable
 
             using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
 
-            (pr.Checks, pr.PipelineStatus) = PolicyGates.Read(doc.RootElement);
+            (pr.Checks, pr.PipelineStatus, pr.Policies) = PolicyGates.Read(doc.RootElement);
+            pr.PoliciesRead = true;
             foreach (var check in pr.Checks) Log.Info($"    Policy: {check.Name} = {check.State}");
 
             Log.Info($"  PR !{pr.PullRequestId} pipeline: {pr.PipelineStatus} ({pr.Checks.Count} build checks)");
@@ -211,6 +212,41 @@ public sealed class AdoApiClient : IDisposable
             Log.Error($"FetchPolicyEvals PR !{pr.PullRequestId}: {ex.Message}");
         }
     }
+
+    /// <summary>The kinds of policy the project's branches enforce, which a team may let a ready pull request still wait on.</summary>
+    public async Task<List<string>> GetBranchPolicyTypesAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using JsonDocument? doc = await GetJsonAsync($"{_baseUrl}/_apis/policy/configurations?api-version=7.0", ct);
+            return doc is null ? [] : ParseBranchPolicyTypes(doc.RootElement);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            Log.Error($"GetBranchPolicyTypes: {ex.Message}");
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// The distinct type names of the enabled, blocking policies scoped to a branch, sorted. A
+    /// policy scoped only to a repository, such as a file size limit, applies to pushes rather
+    /// than to completing a pull request.
+    /// </summary>
+    public static List<string> ParseBranchPolicyTypes(JsonElement root) =>
+    [
+        .. root.GetProperty("value").EnumerateArray()
+            .Where(c => c.TryGetProperty("isEnabled", out var e) && e.GetBoolean()
+                        && c.TryGetProperty("isBlocking", out var b) && b.GetBoolean()
+                        && c.TryGetProperty("settings", out var s) && s.TryGetProperty("scope", out var scope)
+                        && scope.ValueKind == JsonValueKind.Array
+                        && scope.EnumerateArray().Any(x => x.TryGetProperty("refName", out var r) && r.ValueKind == JsonValueKind.String))
+            .Select(c => c.TryGetProperty("type", out var t) && t.TryGetProperty("displayName", out var n) ? n.GetString() ?? "" : "")
+            .Where(n => n.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase),
+    ];
 
     // ── Build / Pipeline APIs ────────────────────────────────────────
 

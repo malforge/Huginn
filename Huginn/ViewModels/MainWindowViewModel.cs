@@ -426,6 +426,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     public bool IsGeneralPage => SelectedSettingsPage == SettingsPage.General;
 
+    // Policies a ready pull request may still wait on
+    public ObservableCollection<SelectablePolicy> ReadyPolicyChoices { get; } = [];
+    [ObservableProperty] private string _readyPolicyStatus = "";
+
     // Pipeline picker
     public ObservableCollection<SelectablePipeline> AvailablePipelines { get; } = [];
     public ObservableCollection<SelectablePipeline> FilteredPipelines { get; } = [];
@@ -633,7 +637,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         IsSettingsVisible = true;
         _settingsOnOpen = ConnectionFingerprint();
+        ShowReadyPolicies(_settings.ReadyMayWaitOn, []);
         _ = LoadPipelinesAsync();
+        _ = LoadReadyPoliciesAsync();
         _ = LoadSentryProjectsAsync();
     }
 
@@ -685,6 +691,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         {
             _settings.WatchedPipelineIds = AvailablePipelines
                 .Where(p => p.IsSelected).Select(p => p.Id).ToList();
+        }
+
+        List<string> mayWaitOn = [.. ReadyPolicyChoices.Where(p => p.IsSelected).Select(p => p.Name)];
+        if (!mayWaitOn.SequenceEqual(_settings.ReadyMayWaitOn, StringComparer.OrdinalIgnoreCase))
+        {
+            _settings.ReadyMayWaitOn = mayWaitOn;
+            if (_lastPollResult != null) HandlePollResult(_lastPollResult);
         }
 
         _settings.Save();
@@ -1282,7 +1295,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 Source(AppInsightsStatus, _serviceLastPolled),
             ],
             [
-                new("ready-to-merge", ReadyToMergePrs),
+                new("ready-to-complete", ReadyToMergePrs),
                 new("failed-validation", FailedValidationPrs),
                 new("missing-reviewers", UnstaffedPrs),
                 new("autocomplete-off", AutoCompleteOffPrs),
@@ -1923,6 +1936,47 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _settings.Save();
     }
 
+    /// <summary>
+    /// Lists the project's branch policy types to tick. Those ticked, and any chosen earlier that
+    /// the project no longer lists, stay ticked: a list that failed to load must not untick them.
+    /// </summary>
+    private async Task LoadReadyPoliciesAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Organization) || string.IsNullOrWhiteSpace(Project)
+            || string.IsNullOrWhiteSpace(Pat))
+        {
+            ReadyPolicyStatus = "Fill in Organization, Project and PAT to list the branch policies.";
+            return;
+        }
+
+        ReadyPolicyStatus = "Loading branch policies…";
+        try
+        {
+            using var client = new AdoApiClient(Organization.Trim(), Project.Trim(), Pat.Trim());
+            List<string> types = await client.GetBranchPolicyTypesAsync();
+            ShowReadyPolicies([.. ReadyPolicyChoices.Where(p => p.IsSelected).Select(p => p.Name)], types);
+            ReadyPolicyStatus = types.Count > 0 ? "" : "No branch policies could be read from the project.";
+        }
+        catch (Exception ex)
+        {
+            ReadyPolicyStatus = $"Branch policies could not be read: {ex.Message}";
+        }
+    }
+
+    private void ShowReadyPolicies(IReadOnlyCollection<string> selected, IReadOnlyCollection<string> offered)
+    {
+        ReadyPolicyChoices.Clear();
+        foreach (string name in offered.Concat(selected).Distinct(StringComparer.OrdinalIgnoreCase)
+                     .Order(StringComparer.OrdinalIgnoreCase))
+        {
+            ReadyPolicyChoices.Add(new SelectablePolicy
+            {
+                Name = name,
+                IsSelected = selected.Contains(name, StringComparer.OrdinalIgnoreCase),
+            });
+        }
+    }
+
     [RelayCommand]
     private async Task LoadPipelinesAsync()
     {
@@ -2314,8 +2368,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             pr.IsAcknowledged = _settings.IsPrAcknowledged(pr.PullRequestId);
         foreach (var b in result.MyFailedBuilds.Concat(result.WatchedPipelineFailures))
             b.IsAcknowledged = _settings.IsBuildAcknowledged(b.Id);
-        ReadyToMerge.Apply(result.ReviewPrs.Concat(result.UnstaffedPrs).Concat(result.StaffedMyPrs),
-            ReadyToMergeStore.Read());
+        ReadyToComplete.Apply(result.ReviewPrs.Concat(result.UnstaffedPrs).Concat(result.StaffedMyPrs),
+            _settings.ReadyMayWaitOn);
 
         var cats = PrCategorizationService.Categorize(result, ShowApproved);
 
@@ -2540,28 +2594,30 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     /// <summary>The marks already announced, by pull request and head, so each is announced once.</summary>
     private readonly HashSet<(int Id, string Head)> _announcedReady = [];
 
-    private readonly DateTimeOffset _started = DateTimeOffset.UtcNow;
+    /// <summary>Whether a poll has been seen, before which every ready pull request is already known.</summary>
+    private bool _readyBaseline;
 
     /// <summary>
-    /// A notification for each pull request newly marked ready to merge. Marks set before this
-    /// run started were announced by the run that saw them, so a restart repeats none.
+    /// A notification for each pull request that has become ready since the last poll, once per
+    /// head. Those ready when Huginn starts are known already, so a restart announces none.
     /// </summary>
     private void AnnounceReadyToMerge(IEnumerable<PullRequestItem> ready)
     {
-        List<PullRequestItem> fresh = [.. ready.Where(p => p.ReadyMark is { } mark
-            && mark.MarkedAt >= _started && _announcedReady.Add((p.PullRequestId, mark.Head)))];
-        if (fresh.Count == 0 || !NotifyPullRequests || !AdoEnabled) return;
+        List<PullRequestItem> fresh = [.. ready.Where(p => _announcedReady.Add((p.PullRequestId, p.HeadCommit)))];
+        bool baseline = _readyBaseline;
+        _readyBaseline = true;
+        if (!baseline || fresh.Count == 0 || !NotifyPullRequests || !AdoEnabled) return;
 
         string web = _settings.GetWebBaseUrl();
         if (fresh.Count == 1)
         {
             PullRequestItem pr = fresh[0];
-            _notifications.ShowSummary("✅ Ready to merge", $"!{pr.PullRequestId} {pr.Title}",
+            _notifications.ShowSummary("✅ Ready to complete", $"!{pr.PullRequestId} {pr.Title}",
                 pr.ReadyLine, pr.DevOpsUrl(web));
             return;
         }
 
-        _notifications.ShowSummary("✅ Ready to merge", $"{fresh.Count} pull requests",
+        _notifications.ShowSummary("✅ Ready to complete", $"{fresh.Count} pull requests",
             Listing(fresh.Select(p => $"!{p.PullRequestId} {p.Title}"), fresh.Count), "");
     }
 
