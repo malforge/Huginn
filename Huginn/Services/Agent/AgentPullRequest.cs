@@ -14,7 +14,8 @@ public sealed class AgentPullRequest
     public string Age { get; set; } = "";
 
     /// <summary>Why it is listed: ready-to-merge, awaiting-review, missing-reviewers,
-    /// failed-validation, autocomplete-off, mine or acknowledged.</summary>
+    /// failed-validation (blocked: a failed or stalled gate, or a merge conflict), autocomplete-off,
+    /// mine or acknowledged.</summary>
     public string Queue { get; set; } = "";
 
     public bool IsDraft { get; set; }

@@ -200,57 +200,10 @@ public sealed class AdoApiClient : IDisposable
 
             using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
 
-            var checks = new List<PipelineCheck>();
-            foreach (var eval in doc.RootElement.GetProperty("value").EnumerateArray())
-            {
-                // Only look at build validation policies
-                var configType = "";
-                var configName = "";
-                if (eval.TryGetProperty("configuration", out var config))
-                {
-                    if (config.TryGetProperty("type", out var t) && t.TryGetProperty("displayName", out var dn))
-                        configType = dn.GetString() ?? "";
-                    if (config.TryGetProperty("settings", out var s) && s.TryGetProperty("displayName", out var sdn))
-                        configName = sdn.GetString() ?? "";
-                }
+            (pr.Checks, pr.PipelineStatus) = PolicyGates.Read(doc.RootElement);
+            foreach (var check in pr.Checks) Log.Info($"    Policy: {check.Name} = {check.State}");
 
-                if (!configType.Contains("Build", StringComparison.OrdinalIgnoreCase)) continue;
-
-                var status = eval.TryGetProperty("status", out var st) ? st.GetString() ?? "" : "";
-                Log.Info($"    Policy: {configName} ({configType}) = {status}");
-
-                checks.Add(new PipelineCheck
-                {
-                    Name = configName,
-                    State = status,
-                    Description = $"{configType}: {status}",
-                });
-            }
-
-            pr.Checks = checks;
-
-            if (checks.Count == 0)
-            {
-                pr.PipelineStatus = PipelineState.None;
-            }
-            else if (checks.Any(c => c.State is "rejected" or "broken"))
-            {
-                pr.PipelineStatus = PipelineState.Failed;
-            }
-            else if (checks.Any(c => c.State is "running" or "queued"))
-            {
-                pr.PipelineStatus = PipelineState.Running;
-            }
-            else if (checks.All(c => c.State is "approved"))
-            {
-                pr.PipelineStatus = PipelineState.Succeeded;
-            }
-            else
-            {
-                pr.PipelineStatus = PipelineState.Running;
-            }
-
-            Log.Info($"  PR !{pr.PullRequestId} pipeline: {pr.PipelineStatus} ({checks.Count} build checks)");
+            Log.Info($"  PR !{pr.PullRequestId} pipeline: {pr.PipelineStatus} ({pr.Checks.Count} build checks)");
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)

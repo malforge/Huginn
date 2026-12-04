@@ -1,3 +1,7 @@
+v.1.8.2
+   - Fixed: a pull request whose build gate had expired, or had never been started, read "2 gates running" for as long as nobody queued it again, which can be days. It now reads e.g. "2 gates expired" or "1 gate not started", and is listed at the top under Blocked, with those whose gates failed.
+   - New: a pull request with a merge conflict is listed under Blocked too, and says so, since that is what keeps it from merging: Azure DevOps runs no gates on it until the conflict is resolved, so "2 gates not started" was only the symptom. The status bar counts those in conflict and those stalled.
+
 v.1.8.1
    - New: agents can mark a pull request ready to merge, with huginn_ready_to_merge, on the commit they checked and with a line of anything worth knowing first, e.g. "fallback review in place of CodeRabbit". It is listed first, under Ready to merge, counted on the badge, and notified once. The mark holds only while that commit is the head: a push, a failed gate, a merge conflict or a return to draft takes it off the list, and the agent marks the new head once that is ready. An agent that changes its mind takes the mark back the same way.
 

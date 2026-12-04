@@ -69,7 +69,11 @@ public sealed class PrMonitor
 
         var failed = allPrs.Count(p => p.PipelineStatus == PipelineState.Failed);
         var running = allPrs.Count(p => p.PipelineStatus == PipelineState.Running);
+        var stalled = allPrs.Count(p => p.PipelineStatus == PipelineState.Stalled && !p.HasMergeConflict);
+        var conflicted = allPrs.Count(p => p.HasMergeConflict);
         if (failed > 0) parts.Add($"{failed} failing");
+        if (conflicted > 0) parts.Add($"{conflicted} in conflict");
+        if (stalled > 0) parts.Add($"{stalled} stalled");
         if (snap.UnstaffedPrs.Count > 0) parts.Add($"{snap.UnstaffedPrs.Count} unstaffed");
         if (running > 0) parts.Add($"{running} building");
         if (snap.ReviewPrs.Count > 0) parts.Add($"{snap.ReviewPrs.Count} to review");

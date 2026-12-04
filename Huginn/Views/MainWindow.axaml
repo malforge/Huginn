@@ -1042,13 +1042,14 @@
                             <Border IsVisible="{Binding HasFailedValidation}" Margin="4" Padding="10" CornerRadius="6"
                                     Background="#44FF2200" BorderBrush="#AAFF2200" BorderThickness="1">
                                 <StackPanel Spacing="6">
-                                    <TextBlock Text="❌ Failed validation" FontWeight="SemiBold" FontSize="14"
-                                               Foreground="#FFCC2200"/>
+                                    <TextBlock Text="❌ Blocked" FontWeight="SemiBold" FontSize="14"
+                                               Foreground="#FFCC2200"
+                                               ToolTip.Tip="These cannot merge until someone acts. A failed gate needs a fix, a merge conflict needs resolving, and a gate that expired or never started needs queueing again; none of them moves on its own."/>
                                     <ItemsControl ItemsSource="{Binding FailedValidationPrs}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="models:PullRequestItem">
                                                 <views:PrCardView DataContext="{Binding}"
-                                                                  AlertNote="{Binding PipelineLabel}"
+                                                                  AlertNote="{Binding BlockedNote}"
                                                                   AlertBrush="#FFCC2200"
                                                                   OpenCommand="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).OpenInBrowserCommand}"
                                                                   AcknowledgeCommand="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).TogglePrAcknowledgedCommand}"

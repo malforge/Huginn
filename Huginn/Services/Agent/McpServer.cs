@@ -199,7 +199,9 @@ public static class McpServer
             {
                 ["queue"] = Prop("string",
                     "Filter: ready-to-merge, awaiting-review, missing-reviewers, "
-                    + "failed-validation, autocomplete-off, mine or acknowledged."),
+                    + "failed-validation (blocked: a failed gate, a gate that expired or never "
+                    + "started, or a merge conflict, shown in mergeStatus), autocomplete-off, mine "
+                    + "or acknowledged."),
             }),
 
         Tool("huginn_ready_to_merge",

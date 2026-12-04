@@ -5,7 +5,11 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Huginn.Models;
 
-public enum PipelineState { None, Running, Succeeded, Failed }
+/// <summary>
+/// What a pull request's build gates come to. Stalled is a gate that will not move until someone
+/// queues it: a build that expired, or one never started.
+/// </summary>
+public enum PipelineState { None, Running, Succeeded, Failed, Stalled }
 
 public sealed partial class PullRequestItem : ObservableObject
 {
@@ -57,6 +61,7 @@ public sealed partial class PullRequestItem : ObservableObject
         PipelineState.Running => "⏳",
         PipelineState.Succeeded => "✅",
         PipelineState.Failed => "❌",
+        PipelineState.Stalled => "⚠",
         _ => "",
     };
 
@@ -69,10 +74,39 @@ public sealed partial class PullRequestItem : ObservableObject
         PipelineState.Failed => Checks.Count(c => c.State is "rejected" or "broken") is var n && n > 0
             ? $"{n} gate{(n > 1 ? "s" : "")} failed"
             : "Gates failed",
+        PipelineState.Stalled => StalledLabel,
         _ => "",
     };
 
+    /// <summary>The gates waiting to be queued, e.g. "2 gates expired, 1 not started".</summary>
+    private string StalledLabel
+    {
+        get
+        {
+            int expired = Checks.Count(c => c.State == "expired"), unstarted = Checks.Count(c => c.State == "not-started");
+            string Gates(int n) => $"{n} gate{(n > 1 ? "s" : "")}";
+            return (expired, unstarted) switch
+            {
+                (> 0, > 0) => $"{Gates(expired)} expired, {unstarted} not started",
+                (> 0, _) => $"{Gates(expired)} expired",
+                (_, > 0) => $"{Gates(unstarted)} not started",
+                _ => "Gates waiting to be queued",
+            };
+        }
+    }
+
     public bool HasPipelineStatus => PipelineStatus != PipelineState.None;
+
+    /// <summary>Azure DevOps cannot merge it without someone resolving the conflict, and runs no gates until then.</summary>
+    public bool HasMergeConflict => string.Equals(MergeStatus, "conflicts", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// What keeps it from merging, for a card in the blocked section. A conflict comes first, since
+    /// gates that never started on a conflicted pull request are waiting on it.
+    /// </summary>
+    public string BlockedNote => HasMergeConflict
+        ? PipelineStatus == PipelineState.Stalled ? "Merge conflict: its gates cannot run until it is resolved" : "Merge conflict"
+        : PipelineLabel;
 
     public string Age
     {

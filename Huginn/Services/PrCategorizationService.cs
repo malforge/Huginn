@@ -72,10 +72,13 @@ public static class PrCategorizationService
         // so "missing reviewers", "no autocomplete", and "awaiting review" don't apply.
         // My drafts fall through to MyActive below; others' drafts get dropped.
 
-        // 1. Failed validation: only from PRs still my responsibility
+        // 1. Blocked: a failed or stalled gate, or a merge conflict, on PRs still my
+        //    responsibility. A stalled gate needs queueing and a conflict resolving as surely as a
+        //    failed gate needs a fix.
         foreach (var pr in activeReviewPrs.Concat(result.UnstaffedPrs).Concat(result.StaffedMyPrs))
         {
-            if (!pr.IsDraft && pr.PipelineStatus == PipelineState.Failed && classified.Add(pr.PullRequestId))
+            if (!pr.IsDraft && (pr.PipelineStatus is PipelineState.Failed or PipelineState.Stalled || pr.HasMergeConflict)
+                && classified.Add(pr.PullRequestId))
                 failedValidation.Add(pr);
         }
 
