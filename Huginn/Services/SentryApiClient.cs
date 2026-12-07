@@ -596,6 +596,9 @@ public sealed class SentryApiClient : IDisposable
     /// The pull request and work item the newest notes on an issue name, in Azure DevOps'
     /// mention syntax. The detail response carries the notes in its activity, newest first, so
     /// this costs no request of its own. Each is taken from the newest note that names one.
+    /// A line starting "Blocked:" says the fix waits on what follows, and the newest note with
+    /// such a line or one starting "Unblocked" decides whether it still does. A reference inside
+    /// the reason names what it waits on, not the fix.
     /// </summary>
     public static WorkReference ParseWorkReference(JsonElement detail)
     {
@@ -603,17 +606,35 @@ public sealed class SentryApiClient : IDisposable
             return WorkReference.None;
 
         int? pr = null, item = null;
+        string? blocked = null;
+        bool blockDecided = false;
         foreach (JsonElement entry in activity.EnumerateArray())
         {
             if (Text(entry, "type") != "note" || !entry.TryGetProperty("data", out JsonElement data)) continue;
-            string text = Text(data, "text");
 
+            List<string> rest = [];
+            foreach (string raw in Text(data, "text").Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("blocked:", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!blockDecided) blocked = line["blocked:".Length..].Trim();
+                    blockDecided = true;
+                }
+                else
+                {
+                    if (line.StartsWith("unblocked", StringComparison.OrdinalIgnoreCase)) blockDecided = true;
+                    rest.Add(line);
+                }
+            }
+
+            string text = string.Join("\n", rest);
             pr ??= Mention(text, '!');
             item ??= Mention(text, '#');
-            if (pr is not null && item is not null) break;
+            if (pr is not null && item is not null && blockDecided) break;
         }
 
-        return pr is null && item is null ? WorkReference.None : new WorkReference(pr, item);
+        return pr is null && item is null && blocked is null ? WorkReference.None : new WorkReference(pr, item, blocked);
     }
 
     /// <summary>The first number written straight after the marker, e.g. 4321 in "PR !4321.".</summary>

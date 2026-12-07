@@ -9,6 +9,9 @@ public enum FixState
     /// <summary>Someone has it, or a work item or an open pull request is on it.</summary>
     InProgress,
 
+    /// <summary>Someone has it, but a note says the fix waits on something outside their hands.</summary>
+    Blocked,
+
     /// <summary>The pull request with the fix is merged, but not yet on the branch releases ship from.</summary>
     FixedNotReleased,
 

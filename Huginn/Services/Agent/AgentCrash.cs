@@ -57,7 +57,7 @@ public sealed class AgentCrash
     /// <summary>Which current releases it is on, e.g. "iOS 4.12.1, Android 4.12.0".</summary>
     public string CurrentReleases { get; set; } = "";
 
-    /// <summary>Where its fix stands: unowned, inProgress, fixedNotReleased or released.</summary>
+    /// <summary>Where its fix stands: unowned, inProgress, blocked, fixedNotReleased or released.</summary>
     public string FixState { get; set; } = "";
 
     /// <summary>The fix state in words, e.g. "fixed in !4321, not released yet". Empty when unowned.</summary>

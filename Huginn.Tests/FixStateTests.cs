@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text.Json;
 using Huginn.Models;
 using Huginn.Services;
@@ -130,5 +131,57 @@ public sealed class FixStateTests
 
         Assert.Equal(friday, FixStates.NextCut(System.DayOfWeek.Friday, friday));
         Assert.Null(FixStates.NextCut(null, friday));
+    }
+
+    private static string Notes(params string[] newestFirst) =>
+        "{\"activity\":[" + string.Join(",", newestFirst.Select(t => JsonSerializer.Serialize(new { type = "note", data = new { text = t } }))) + "]}";
+
+    [Fact]
+    public void A_blocked_line_in_a_note_says_what_the_fix_waits_on()
+    {
+        WorkReference reference = Parse(Notes("Tracked in #101955.\nBlocked: waiting on dotnet/macios#27487"));
+
+        Assert.Equal("waiting on dotnet/macios#27487", reference.Blocked);
+        Assert.Equal(101955, reference.WorkItemId);
+    }
+
+    [Fact]
+    public void A_reference_in_the_blocked_reason_is_not_taken_for_the_fix()
+    {
+        WorkReference reference = Parse(Notes("blocked: needs !5000 to land first"));
+
+        Assert.Equal("needs !5000 to land first", reference.Blocked);
+        Assert.Null(reference.PullRequestId);
+    }
+
+    [Fact]
+    public void A_newer_unblocked_note_lifts_it_and_an_older_one_does_not()
+    {
+        Assert.Null(Parse(Notes("Unblocked, the SDK shipped.", "Blocked: waiting on the SDK")).Blocked);
+        Assert.Equal("waiting again", Parse(Notes("Blocked: waiting again", "Unblocked")).Blocked);
+    }
+
+    [Fact]
+    public void Blocked_without_a_reason_is_still_blocked()
+    {
+        Assert.Equal("", Parse(Notes("Blocked:")).Blocked);
+    }
+
+    [Fact]
+    public void Blocked_counts_until_the_fix_is_merged()
+    {
+        WorkReference blocked = new(4321, 101955, "waiting on dotnet/macios#27487");
+
+        Assert.Equal(FixState.Blocked, FixStates.Decide(blocked, assigned: true, pr: null));
+        Assert.Equal(FixState.Blocked, FixStates.Decide(blocked, assigned: false, pr: new PullRequestFix(4321, "active", null)));
+        Assert.Equal(FixState.FixedNotReleased, FixStates.Decide(blocked, assigned: false, pr: new PullRequestFix(4321, "completed", false)));
+    }
+
+    [Fact]
+    public void The_card_says_it_is_blocked_and_on_what()
+    {
+        Assert.Equal("blocked in #101955: waiting on dotnet/macios#27487",
+            FixStates.Line(FixState.Blocked, new(null, 101955, "waiting on dotnet/macios#27487"), onCurrentRelease: true));
+        Assert.Equal("blocked", FixStates.Line(FixState.Blocked, new(null, null, ""), onCurrentRelease: false));
     }
 }

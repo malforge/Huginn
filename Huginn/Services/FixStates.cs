@@ -18,9 +18,11 @@ public static class FixStates
         {
             case "completed":
                 return pr.OnReleasedBranch == true ? FixState.Released : FixState.FixedNotReleased;
-            case "active":
+            case "active" when reference.Blocked is null:
                 return FixState.InProgress;
         }
+
+        if (reference.Blocked is not null) return FixState.Blocked;
 
         // An abandoned pull request is a fix that did not happen. A work item or an assignee
         // still says someone has it.
@@ -49,6 +51,8 @@ public static class FixStates
             FixState.FixedNotReleased when nextCut is { } cut =>
                 $"fixed in {pr}, not released yet · next cut {cut.ToString("ddd MMM d", System.Globalization.CultureInfo.GetCultureInfo("en-US"))}",
             FixState.FixedNotReleased => $"fixed in {pr}, not released yet",
+            FixState.Blocked => $"blocked{(pr.Length > 0 ? $" in {pr}" : item.Length > 0 ? $" in {item}" : "")}"
+                                + (reference.Blocked is { Length: > 0 } why ? $": {why}" : ""),
             FixState.InProgress when pr.Length > 0 => $"in progress in {pr}",
             FixState.InProgress when item.Length > 0 => $"in progress in {item}",
             FixState.InProgress => "in progress",

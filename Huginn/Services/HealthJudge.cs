@@ -178,7 +178,7 @@ public static class HealthJudge
     {
         if (issue.IsMuted) return true;
         if (issue.FixState == FixState.Released) return MergedAfterBuild(issue, release);
-        return issue.IsAssigned || issue.FixState is FixState.InProgress or FixState.FixedNotReleased;
+        return issue.IsAssigned || issue.FixState is FixState.InProgress or FixState.Blocked or FixState.FixedNotReleased;
     }
 
     /// <summary>
@@ -202,7 +202,7 @@ public static class HealthJudge
         FixState.Released when MergedAfterBuild(issue, release) && issue.Reference.PullRequestId is { } pr =>
             $"released in !{pr} after this build",
         FixState.Released => FixStates.Line(FixState.Released, issue.Reference, onCurrentRelease: true),
-        FixState.FixedNotReleased or FixState.Released => issue.FixLine,
+        FixState.FixedNotReleased or FixState.Released or FixState.Blocked => issue.FixLine,
         _ when issue.IsAssigned => $"assigned to {(issue.AssigneeIsTeam ? $"team {issue.AssigneeName}" : issue.AssigneeName)}",
         FixState.InProgress => issue.FixLine,
         _ when issue.IsMuted => "muted",

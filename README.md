@@ -46,7 +46,10 @@ Built on [Avalonia](https://avaloniaui.net/) and .NET 10.
 - **Fix status from notes**: a crash whose Sentry notes name a pull request
   in Azure DevOps' own syntax, `!123`, reads as in progress, fixed but not
   released, or released, once the merge is on the branch releases ship from.
-  One released and still crashing on the current release says so.
+  One released and still crashing on the current release says so. A note
+  line `Blocked: <reason>` marks a fix that waits on something outside the
+  team, such as an upstream release, and the card names the reason until a
+  newer note says `Unblocked` or the fix is merged.
 - **Service monitoring** (Azure Application Insights): failing routes, slow
   routes at the 95th percentile, failing dependencies, exceptions thrown
   outside any failed request, and resources that have gone silent. Ordered by severity rather than raw magnitude, and
