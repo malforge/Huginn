@@ -57,7 +57,9 @@ Built on [Avalonia](https://avaloniaui.net/) and .NET 10.
   recorded rather than on counts scaled up by sampling, and what is too thinly
   recorded to judge is held back in sight rather than dropped. Each card says
   what it rests on: how much was recorded, the users seen failing, and when it
-  last failed. Opening one lands in the portal on the query behind it: the
+  last failed. One that has not failed since the newest deploy, or for a day,
+  is folded into a Stopped group at the foot of the pane and left out of the
+  server's health, and moves back up if it fails again. Opening one lands in the portal on the query behind it: the
   failed requests of a failing route, with any exception and stack trace
   beside them, and percentiles over the window for a slow one.
 - **Honest empty panes**: every pane says when it was last checked, and a

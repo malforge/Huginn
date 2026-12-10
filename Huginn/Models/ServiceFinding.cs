@@ -43,6 +43,18 @@ public sealed partial class ServiceFinding : ObservableObject
 
     public bool HasContext => Context.Length > 0;
 
+    /// <summary>When it last failed or threw. Null where that is not known, as for a slow route.</summary>
+    public DateTimeOffset? LastFailed { get; init; }
+
+    /// <summary>
+    /// It has stopped failing, since the newest deploy or for a day, so it is folded away and
+    /// left out of the server's health.
+    /// </summary>
+    public bool IsStopped { get; set; }
+
+    /// <summary>Why it counts as stopped, e.g. "stopped: no failure since deploy/20261210-0900". Empty when not.</summary>
+    public string StoppedReason { get; set; } = "";
+
     /// <summary>When it first failed within the window. Null where that is not known.</summary>
     public DateTimeOffset? FirstFailed { get; init; }
 

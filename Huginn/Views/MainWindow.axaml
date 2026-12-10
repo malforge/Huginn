@@ -1528,6 +1528,30 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+
+                                <!-- Folded rather than hidden: a failure that stopped is still worth a glance,
+                                     and one that starts again moves back up by itself. -->
+                                <Expander IsVisible="{Binding StoppedFindings.Count}"
+                                          Margin="4,8,4,2" Padding="0" HorizontalAlignment="Stretch">
+                                    <Expander.Header>
+                                        <TextBlock Text="{Binding StoppedFindingsHeading}" FontSize="10"
+                                                   FontWeight="SemiBold" Opacity="0.5"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </Expander.Header>
+                                    <ItemsControl ItemsSource="{Binding StoppedFindings}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="models:ServiceFinding">
+                                                <views:ServiceFindingCardView DataContext="{Binding}"
+                                                                          MuteCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ToggleServiceFindingMutedCommand}"
+                                                                          OpenCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenServiceFindingCommand}"
+                                                                          DismissCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).DismissServiceFindingCommand}"
+                                                                          IgnoreCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IgnoreServiceFindingCommand}"
+                                                                          CopyQueryCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyFindingQueryCommand}"
+                                                                          ShowSuppressedCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowSuppressedCommand}"/>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </Expander>
                             </StackPanel>
                         </ScrollViewer>
 

@@ -141,21 +141,24 @@ public sealed class AppInsightsMonitor
             findings.RemoveAt(i);
         }
 
-        // Unlike a Sentry backlog, a finding describes what is wrong right now. There is no
-        // such thing as an old one worth hiding: if the route is failing, it belongs on screen.
-        // So everything unmuted is listed, and only the notification is held back to the ones
-        // that are genuinely new to this session.
+        // A finding describes what was wrong within the window, which can be a week. One that
+        // has stopped failing is folded away rather than hidden, and the notification is held
+        // back to the ones that are genuinely new to this session and still failing.
         List<ServiceFinding> raised = [];
+        DateTimeOffset now = DateTimeOffset.UtcNow;
 
         foreach (ServiceFinding finding in findings)
         {
+            finding.StoppedReason = FindingStaleness.Reason(finding, deploy, now);
+            finding.IsStopped = finding.StoppedReason.Length > 0;
+
             if (settings.HasFindingOutgrownMute(finding.Id, finding.Magnitude, EscalationFactor))
                 settings.UnmuteFinding(finding.Id);
 
             finding.IsMuted = settings.IsFindingMuted(finding.Id);
             finding.MutedAtMagnitude = settings.GetFindingMutedAt(finding.Id);
             // The section heading already names the kind, so the pill says only what changed.
-            bool isNew = !finding.IsMuted && _known.Add(finding.Id) && _hasBaseline;
+            bool isNew = !finding.IsMuted && !finding.IsStopped && _known.Add(finding.Id) && _hasBaseline;
             finding.IsFlagged = isNew;
             finding.FlagReason = isNew ? "new" : "";
 
@@ -567,6 +570,7 @@ public sealed class AppInsightsMonitor
                         sampled ? $"{Count(recorded)} recorded" : "",
                         Users(Number(row, usersAt), sampled),
                         LastFailed(Text(row, lastFailedAt), now)),
+                    LastFailed = When(Text(row, lastFailedAt)),
                     Magnitude = rate * 100,
                     Calls = total,
                     WindowMinutes = windowMinutes,
@@ -661,6 +665,7 @@ public sealed class AppInsightsMonitor
                     failuresSampled ? $"{Count(failedRecorded)} failures recorded" : "",
                     Users(Number(row, usersAt), failuresSampled),
                     LastFailed(Text(row, lastFailedAt), now)),
+                LastFailed = When(Text(row, lastFailedAt)),
                 Magnitude = failed,
                 Calls = calls,
                 WindowMinutes = windowMinutes,
@@ -723,6 +728,7 @@ public sealed class AppInsightsMonitor
                     sampled ? $"{Count(recorded)} recorded" : "",
                     Users(Number(row, usersAt), sampled),
                     Last("thrown", Text(row, lastThrownAt), now)),
+                LastFailed = When(Text(row, lastThrownAt)),
                 Magnitude = thrown,
                 Calls = thrown,
                 WindowMinutes = windowMinutes,
@@ -819,6 +825,11 @@ public sealed class AppInsightsMonitor
     /// </summary>
     private static string LastFailed(string at, DateTimeOffset now) => Last("failed", at, now);
 
+    /// <summary>A timestamp as the query returns it, read as UTC. Null when there is none.</summary>
+    private static DateTimeOffset? When(string at) =>
+        DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset when)
+            ? when : null;
+
     /// <summary>A span as the cards write it, e.g. "6d", "3h" or "5m".</summary>
     private static string Ago(TimeSpan span) =>
         span.TotalDays >= 1 ? $"{(int)span.TotalDays}d"
@@ -828,8 +839,7 @@ public sealed class AppInsightsMonitor
     /// <summary>When something last happened, e.g. "last thrown 5m ago". Empty when unknown.</summary>
     private static string Last(string verb, string at, DateTimeOffset now)
     {
-        if (!DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset when))
-            return "";
+        if (When(at) is not { } when) return "";
 
         TimeSpan ago = now - when;
         return ago.TotalMinutes >= 1 ? $"last {verb} {Ago(ago)} ago" : $"last {verb} just now";
@@ -997,7 +1007,7 @@ public sealed class AppInsightsMonitor
     public StatusParts GetStatusParts(Snapshot snapshot)
     {
         StatusParts parts = new();
-        int count = snapshot.Findings.Count(f => !f.IsMuted);
+        int count = snapshot.Findings.Count(f => !f.IsMuted && !f.IsStopped);
         if (count > 0)
             parts.Add($"{count} service finding{(count != 1 ? "s" : "")}");
         return parts;

@@ -11,7 +11,7 @@ namespace Huginn.Services;
 /// <remarks>
 /// Only failures count, and only those that are the server's to fix: a route failing for old
 /// installs alone, or only because the caller gave up, is left out, as is anything muted, which
-/// is how a known fault is acknowledged. A failure that began after the newest deploy is red,
+/// is how a known fault is acknowledged, and anything that has stopped failing. A failure that began after the newest deploy is red,
 /// since the deploy is the likeliest cause and the cheapest moment to act. One already going
 /// before it is amber.
 /// </remarks>
@@ -27,7 +27,7 @@ public static class ServerJudge
     {
         List<ServiceFinding> counted =
         [
-            .. findings.Where(f => !f.IsMuted
+            .. findings.Where(f => !f.IsMuted && !f.IsStopped
                                    && f.Kind is FindingKind.FailureRate or FindingKind.Exception or FindingKind.Dependency
                                    && !f.IsOldInstallsOnly && !f.IsCallerGaveUp),
         ];

@@ -33,6 +33,15 @@ public sealed class AgentFinding
     /// <summary>Every failure was the caller giving up (e.g. 499), the client's doing rather than the server's.</summary>
     public bool CallerGaveUp { get; set; }
 
+    /// <summary>It has stopped failing, since the newest deploy or for a day, and is left out of the server's health.</summary>
+    public bool Stopped { get; set; }
+
+    /// <summary>Why it counts as stopped, e.g. "stopped: no failure since deploy/20261210-0900". Absent when not.</summary>
+    public string? StoppedReason { get; set; }
+
+    /// <summary>When it last failed or threw. Absent where not known.</summary>
+    public System.DateTimeOffset? LastFailed { get; set; }
+
     /// <summary>When it first failed in the window. Absent where not known.</summary>
     public System.DateTimeOffset? FirstFailed { get; set; }
 

@@ -124,6 +124,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     public ObservableCollection<ServiceFinding> ServiceActions { get; } = [];
 
+    /// <summary>Findings that have stopped failing, folded below the sections rather than ranked in them.</summary>
+    public ObservableCollection<ServiceFinding> StoppedFindings { get; } = [];
+
+    public string StoppedFindingsHeading =>
+        $"STOPPED FAILING · SINCE THE DEPLOY OR FOR {(int)FindingStaleness.Quiet.TotalHours}H · {StoppedFindings.Count}";
+
     /// <summary>The findings by kind, most severe kind first, each ranked as its heading says.</summary>
     public IReadOnlyList<ServiceSection> ServiceSections { get; } =
     [
@@ -1321,8 +1327,31 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             ActiveUsers));
     }
 
+    /// <summary>
+    /// Settles which findings have stopped failing against the deploy known now. The poll that
+    /// produced them may have run before the deploy was read, and the next is a poll interval away.
+    /// </summary>
+    /// <returns>Whether any finding changed.</returns>
+    private bool RejudgeStopped()
+    {
+        Deploy? deploy = _poller?.LatestDeploy;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        bool changed = false;
+        foreach (ServiceFinding finding in _lastFindings)
+        {
+            string reason = FindingStaleness.Reason(finding, deploy, now);
+            if (reason == finding.StoppedReason) continue;
+            finding.StoppedReason = reason;
+            finding.IsStopped = reason.Length > 0;
+            changed = true;
+        }
+
+        return changed;
+    }
+
     private void RebuildServiceGroups()
     {
+        RejudgeStopped();
         foreach (var finding in _lastFindings)
         {
             finding.IsMuted = _settings.IsFindingMuted(finding.Id);
@@ -1333,7 +1362,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         HasMutedServices = MutedServiceCount > 0;
         if (ShowMutedServices && MutedServiceCount == 0) ShowMutedServices = false;
 
-        Sync(ServiceActions, _lastFindings.Where(f => f.IsMuted == ShowMutedServices));
+        Sync(ServiceActions, _lastFindings.Where(f => f.IsMuted == ShowMutedServices && (ShowMutedServices || !f.IsStopped)));
+        Sync(StoppedFindings, ShowMutedServices ? [] : _lastFindings.Where(f => !f.IsMuted && f.IsStopped));
+        OnPropertyChanged(nameof(StoppedFindingsHeading));
 
         foreach (ServiceSection section in ServiceSections)
             Sync(section.Findings, ServiceActions.Where(f => f.Kind == section.Kind));
@@ -2443,16 +2474,24 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     private void UpdateBadge() => _badge?.SetBadge(AdoAttentionCount(), OverallLevel);
 
+    /// <summary>The issues on screen carry their release reach and fix states, so releases can be judged on them.</summary>
+    private bool _sentryEnriched;
+
     /// <summary>
     /// Judges each current release against its sessions, its previous release and its crashes,
     /// then settles the strip, the badge, and a toast when the whole turns red.
     /// </summary>
-    /// <summary>The issues on screen carry their release reach and fix states, so releases can be judged on them.</summary>
-    private bool _sentryEnriched;
-
     private void RebuildReleaseTiles()
     {
         if (_poller is null) return;
+
+        // The server line leaves out what has stopped failing, so that is settled first, and the
+        // pane rebuilt with it, which comes back here.
+        if (RejudgeStopped())
+        {
+            RebuildServiceGroups();
+            return;
+        }
 
 
         // Unenriched issues have no reach on any release, so judging them would call every
@@ -2750,7 +2789,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             _serviceLastPolled = DateTimeOffset.Now;
             RebuildServiceGroups();
 
-            var active = findings.Count(f => !f.IsMuted);
+            var active = findings.Count(f => !f.IsMuted && !f.IsStopped);
             AppInsightsStatus.Set(
                 ConnectionState.Connected,
                 active == 0
