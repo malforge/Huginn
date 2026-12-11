@@ -103,9 +103,11 @@ public sealed class AppInsightsMonitor
         {
             try
             {
-                findings.AddRange(await ExamineAsync(
+                List<ServiceFinding> examined = await ExamineAsync(
                     client, component, Math.Max(5, settings.AppInsightsWindowMinutes),
-                    settings, suppressed, currentAppVersions, deploy, ct));
+                    settings, suppressed, currentAppVersions, deploy, ct);
+                await AddRhythmAsync(client, component, examined, Math.Max(5, settings.AppInsightsWindowMinutes), ct);
+                findings.AddRange(examined);
             }
             catch (OperationCanceledException)
             {
@@ -187,6 +189,136 @@ public sealed class AppInsightsMonitor
     /// </summary>
     private static double Size(ServiceFinding finding) =>
         finding.Kind == FindingKind.FailureRate ? finding.Magnitude / 100 * finding.Calls : finding.Magnitude;
+
+    /// <summary>How far back a finding's rhythm is read: long enough to see a weekly failure four times.</summary>
+    private static readonly TimeSpan RhythmLookback = TimeSpan.FromDays(30);
+
+    /// <summary>How long a resource's rhythms are reused. A month of history barely moves in this time.</summary>
+    private static readonly TimeSpan RhythmLifetime = TimeSpan.FromHours(6);
+
+    private sealed record Rhythms(DateTimeOffset Read, HashSet<string> Asked, Dictionary<string, TimeSpan?> Gaps);
+
+    private readonly Dictionary<string, Rhythms> _rhythms = [];
+
+    /// <summary>
+    /// Sets each failing finding's <see cref="ServiceFinding.LongestGap"/> from the hours it
+    /// failed in over <see cref="RhythmLookback"/>, so a failure that is quiet for days between
+    /// runs is not taken for one that has stopped. Read again when stale or when a finding not
+    /// asked about before appears. A read that fails keeps what was known, and a finding without
+    /// a rhythm falls back to the fixed rule.
+    /// </summary>
+    private async Task AddRhythmAsync(
+        AppInsightsApiClient client, AppInsightsComponent component, List<ServiceFinding> findings,
+        int windowMinutes, CancellationToken ct)
+    {
+        List<(ServiceFinding Finding, string Key)> failing =
+        [
+            .. findings
+                .Where(f => f.LastFailed is not null)
+                .Select(f => (f, RhythmKey(f)))
+                .Where(p => p.Item2.Length > 0),
+        ];
+        if (failing.Count == 0) return;
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        _rhythms.TryGetValue(component.AppId, out Rhythms? known);
+
+        if (known is null || now - known.Read >= RhythmLifetime || failing.Any(p => !known.Asked.Contains(p.Key)))
+        {
+            try
+            {
+                known = new Rhythms(now, [.. failing.Select(p => p.Key)], await ReadRhythmsAsync(client, component, failing, windowMinutes, ct));
+                _rhythms[component.AppId] = known;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Could not read the failure history of {component.DisplayName}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        if (known is null) return;
+
+        foreach ((ServiceFinding finding, string key) in failing)
+            finding.LongestGap = known.Gaps.GetValueOrDefault(key);
+    }
+
+    /// <summary>A finding's identity in the history queries, by kind. Empty for kinds that do not fail.</summary>
+    private static string RhythmKey(ServiceFinding finding) => finding.Kind switch
+    {
+        FindingKind.FailureRate => $"route|{RouteName.KeyOfTemplate(finding.Subject)}",
+        FindingKind.Dependency => $"dependency|{finding.Subject}",
+        FindingKind.Exception => $"exception|{finding.Subject}",
+        _ => "",
+    };
+
+    /// <summary>
+    /// One query per kind, hourly. Routes are keyed as the window keys them, so a history row lands
+    /// on the finding it belongs to. Exceptions are counted whether or not a failed request carried
+    /// them: the question is when the problem happened, not which card it belongs on.
+    /// </summary>
+    private static async Task<Dictionary<string, TimeSpan?>> ReadRhythmsAsync(
+        AppInsightsApiClient client, AppInsightsComponent component,
+        List<(ServiceFinding Finding, string Key)> failing, int windowMinutes, CancellationToken ct)
+    {
+        string lookback = $"{(int)RhythmLookback.TotalDays}d";
+        string role = component.RoleClause.Length == 0 ? "" : " " + component.RoleClause;
+        Dictionary<string, List<DateTimeOffset>> hours = [];
+
+        string Subjects(string kind) => string.Join(", ", failing
+            .Where(p => p.Key.StartsWith(kind + "|", StringComparison.Ordinal))
+            .Select(p => RouteName.Literal(p.Key[(kind.Length + 1)..]))
+            .Distinct());
+
+        async Task ReadAsync(string kind, string query)
+        {
+            QueryTable table = await client.QueryAsync(component.AppId, query, ct);
+            int subjectAt = table.IndexOf("subject");
+            int hourAt = table.IndexOf("hour");
+
+            foreach (IReadOnlyList<string> row in table.Rows)
+            {
+                if (When(Text(row, hourAt)) is not { } hour) continue;
+                string key = $"{kind}|{Text(row, subjectAt)}";
+                if (!hours.TryGetValue(key, out List<DateTimeOffset>? list)) hours[key] = list = [];
+                list.Add(hour);
+            }
+        }
+
+        if (Subjects("route") is { Length: > 0 } routes)
+            await ReadAsync("route", $"""
+                {RouteName.RequestsWhere($"timestamp > ago({lookback}) and success == false", $"timestamp > ago({windowMinutes}m)", role)}
+                | where key in ({routes})
+                | summarize by subject = key, hour = bin(timestamp, 1h)
+                """);
+
+        if (Subjects("dependency") is { Length: > 0 } dependencies)
+            await ReadAsync("dependency", $"""
+                dependencies
+                | where timestamp > ago({lookback}) and success == false{role}
+                | extend subject = trim(" ", strcat(type, " ", target))
+                | where subject in ({dependencies})
+                | summarize by subject, hour = bin(timestamp, 1h)
+                """);
+
+        if (Subjects("exception") is { Length: > 0 } exceptions)
+            await ReadAsync("exception", $"""
+                exceptions
+                | where timestamp > ago({lookback}){role}
+                | where problemId in ({exceptions})
+                | summarize by subject = problemId, hour = bin(timestamp, 1h)
+                """);
+
+        return failing
+            .Select(p => p.Key)
+            .Distinct()
+            .ToDictionary(key => key, key => hours.TryGetValue(key, out List<DateTimeOffset>? list)
+                ? FindingStaleness.LongestGap(list)
+                : null);
+    }
 
     private static async Task<List<ServiceFinding>> ExamineAsync(
         AppInsightsApiClient client, AppInsightsComponent component, int windowMinutes,
@@ -1002,6 +1134,7 @@ public sealed class AppInsightsMonitor
         _known.Clear();
         _hasBaseline = false;
         _active.Clear();
+        _rhythms.Clear();
     }
 
     public StatusParts GetStatusParts(Snapshot snapshot)

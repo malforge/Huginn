@@ -64,6 +64,23 @@ public sealed class BuildMonitor
             watchedFailures = BuildSupersession.Apply(watchedFailures, runs);
         }
 
+        // A failure on a pull request that has been completed or abandoned since can no longer
+        // be acted on: nobody will run it again, so it would sit there until the window ends.
+        var pullRequests = myFailed.Concat(watchedFailures)
+            .Select(b => b.PullRequestId)
+            .OfType<int>()
+            .Distinct()
+            .ToList();
+
+        if (pullRequests.Count > 0)
+        {
+            var read = await Task.WhenAll(pullRequests.Select(id => client.GetPullRequestFixAsync(id, "", ct)));
+            var statuses = read.OfType<PullRequestFix>().ToDictionary(p => p.Id, p => p.Status);
+
+            myFailed = WithoutClosedPullRequests(myFailed, statuses);
+            watchedFailures = WithoutClosedPullRequests(watchedFailures, statuses);
+        }
+
         var newFailures = new List<BuildItem>();
         if (_hasBaseline)
         {
@@ -82,6 +99,17 @@ public sealed class BuildMonitor
 
         return new BuildSnapshot(myFailed, watchedFailures, newFailures);
     }
+
+    /// <summary>
+    /// Drops runs on pull requests whose status is completed or abandoned. A pull request whose
+    /// status could not be read keeps its runs.
+    /// </summary>
+    public static List<BuildItem> WithoutClosedPullRequests(
+        List<BuildItem> builds, IReadOnlyDictionary<int, string> statuses) =>
+        builds.Where(b => b.PullRequestId is not { } id
+                          || !statuses.TryGetValue(id, out var status)
+                          || status is not ("completed" or "abandoned"))
+            .ToList();
 
     public void Reset()
     {

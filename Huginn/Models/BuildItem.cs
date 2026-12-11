@@ -41,6 +41,16 @@ public sealed partial class BuildItem : ObservableObject
 
     public bool IsCompleted => Status == "completed";
 
+    /// <summary>The pull request a run validated, from its refs/pull/&lt;id&gt;/merge branch. Null for a branch run.</summary>
+    public int? PullRequestId
+    {
+        get
+        {
+            string[] parts = SourceBranch.Split('/');
+            return parts is ["refs", "pull", var id, ..] && int.TryParse(id, out int n) ? n : null;
+        }
+    }
+
     public string BranchShortName => SourceBranch.StartsWith("refs/heads/", StringComparison.Ordinal)
         ? SourceBranch["refs/heads/".Length..]
         : SourceBranch;

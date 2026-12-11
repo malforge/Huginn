@@ -1,3 +1,7 @@
+v.1.11.1
+   - Fixed: a service finding that fails less than once a day, such as a weekly job or a failure only at weekends, was folded into "Stopped failing" between its failures and left out of the server line. A finding now counts as stopped only once it has been quiet for one and a half times its longest gap between failures over the last 30 days, both for the 24 hours and for the deploy rule, and the card says so where that gap set the bar, e.g. "stopped: last failed 11d ago, longest gap before 7d". A first failure with no history to go by still folds after 24 hours. Agents read the gap as longestGapHours in huginn_services.
+   - Fixed: a failed validation run on a pull request that has since been completed or abandoned stayed under Builds for up to 24 hours, though nobody would run it again. It now leaves the list once its pull request is closed.
+
 v.1.11.0
    - New: a service finding that has stopped failing no longer ranks beside the ones failing now. One whose last failure came before the newest deploy, once that deploy has had an hour of traffic, or that has not failed for 24 hours, is folded into "Stopped failing" at the foot of the Services pane, says why on its card, and no longer counts toward the server line or the status count. It moves back up by itself if it fails again. Agents read it as stopped and stoppedReason in huginn_services.
 v.1.10.0

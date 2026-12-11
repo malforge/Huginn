@@ -207,6 +207,7 @@ public static class SnapshotBuilder
                     CallerGaveUp = f.IsCallerGaveUp,
                     FirstFailed = f.FirstFailed,
                     LastFailed = f.LastFailed,
+                    LongestGapHours = f.LongestGap?.TotalHours,
                     Stopped = f.IsStopped,
                     StoppedReason = f.IsStopped ? f.StoppedReason : null,
                     Magnitude = f.Magnitude,

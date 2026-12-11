@@ -128,7 +128,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public ObservableCollection<ServiceFinding> StoppedFindings { get; } = [];
 
     public string StoppedFindingsHeading =>
-        $"STOPPED FAILING · SINCE THE DEPLOY OR FOR {(int)FindingStaleness.Quiet.TotalHours}H · {StoppedFindings.Count}";
+        $"STOPPED FAILING · QUIET LONGER THAN USUAL · {StoppedFindings.Count}";
 
     /// <summary>The findings by kind, most severe kind first, each ranked as its heading says.</summary>
     public IReadOnlyList<ServiceSection> ServiceSections { get; } =

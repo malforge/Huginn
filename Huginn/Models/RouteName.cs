@@ -69,13 +69,21 @@ public static partial class RouteName
     /// <see cref="Requests"/> over any span: <paramref name="time"/> is the KQL condition on
     /// timestamp, e.g. a between(...) around a deploy.
     /// </summary>
-    public static string RequestsWhere(string time, string role) => $"""
+    public static string RequestsWhere(string time, string role) => RequestsWhere(time, time, role);
+
+    /// <summary>
+    /// <see cref="RequestsWhere(string, string)"/> with the raw paths keyed by the routed names
+    /// recorded under <paramref name="mapTime"/> rather than <paramref name="time"/>. A filter
+    /// such as success == false in <paramref name="time"/> would otherwise leave a raw path that
+    /// only ever fails, as a 404 does, with no routed name to take the key of.
+    /// </summary>
+    public static string RequestsWhere(string time, string mapTime, string role) => $"""
         requests
         | where {time}{role}
         | extend key = {Key("name")}, pathKey = iff({Unrouted}, {PathKey}, "")
         | lookup kind=leftouter (
               requests
-              | where {time}{role}
+              | where {mapTime}{role}
               | where not({Unrouted})
               | extend pathKey = {PathKey}
               | where isnotempty(pathKey)

@@ -47,8 +47,14 @@ public sealed partial class ServiceFinding : ObservableObject
     public DateTimeOffset? LastFailed { get; init; }
 
     /// <summary>
-    /// It has stopped failing, since the newest deploy or for a day, so it is folded away and
-    /// left out of the server's health.
+    /// The widest quiet stretch between its failures over the last 30 days, the current one
+    /// left out. Null where fewer than two failing hours are known.
+    /// </summary>
+    public TimeSpan? LongestGap { get; set; }
+
+    /// <summary>
+    /// It has stopped failing, since the newest deploy or for a day and longer than its usual
+    /// gaps, so it is folded away and left out of the server's health.
     /// </summary>
     public bool IsStopped { get; set; }
 
