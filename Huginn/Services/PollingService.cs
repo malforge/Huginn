@@ -342,7 +342,7 @@ public sealed class PollingService : IDisposable
             // being overwritten by the "connected" a partial poll would otherwise leave behind.
             AppInsightsUnreadable?.Invoke(snapshot.Unreadable);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppInsightsFailed?.Invoke(ex.Message);
@@ -401,7 +401,7 @@ public sealed class PollingService : IDisposable
                 combined = combined == "all clear" ? buildPart : $"{combined}, {buildPart}";
             StatusChanged?.Invoke($"Last updated: {DateTime.Now:HH:mm}  ·  {combined}");
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
             ErrorOccurred?.Invoke($"Poll error: {ex.Message}");
@@ -461,7 +461,7 @@ public sealed class PollingService : IDisposable
             _sentryLastPolled = DateTimeOffset.UtcNow;
             return snapshot;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
@@ -518,18 +518,23 @@ public sealed class PollingService : IDisposable
     private async Task LoopAsync(
         Func<CancellationToken, Task> poll, Func<int> intervalMinutes, CancellationToken ct)
     {
-        await poll(ct);
+        bool first = true;
 
+        // Only the service stopping ends a loop. Anything else, a cancellation included, is
+        // reported and the source is polled again on schedule: a loop that ends here goes quiet
+        // for as long as the app keeps running.
         while (!ct.IsCancellationRequested && !_authFailed)
         {
             try
             {
-                await Task.Delay(TimeSpan.FromMinutes(Math.Max(1, intervalMinutes())), ct);
+                if (!first) await Task.Delay(TimeSpan.FromMinutes(Math.Max(1, intervalMinutes())), ct);
+                first = false;
                 await poll(ct);
             }
-            catch (OperationCanceledException) { break; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
+                Log.Error($"Poll error: {ex.GetType().Name}: {ex.Message}");
                 ErrorOccurred?.Invoke($"Poll error: {ex.Message}");
             }
         }

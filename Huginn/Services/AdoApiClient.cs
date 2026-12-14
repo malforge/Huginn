@@ -38,7 +38,7 @@ public sealed class AdoApiClient : IDisposable
         // connectiondata is preview-only at all API versions; this is permanent, not actually "beta"
         var url = $"https://dev.azure.com/{Uri.EscapeDataString(_org)}/_apis/connectiondata?api-version=7.0-preview";
         Log.Info($"GET {url}");
-        var resp = await _http.GetAsync(url, ct);
+        var resp = await _http.GetTimedAsync(url, ct);
         Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
 
         if (!resp.IsSuccessStatusCode)
@@ -84,7 +84,7 @@ public sealed class AdoApiClient : IDisposable
         try
         {
             Log.Info($"GET {url}");
-            var resp = await _http.GetAsync(url, ct);
+            var resp = await _http.GetTimedAsync(url, ct);
             Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
 
             if (!resp.IsSuccessStatusCode)
@@ -169,7 +169,7 @@ public sealed class AdoApiClient : IDisposable
         {
             var projUrl = $"https://dev.azure.com/{Uri.EscapeDataString(_org)}/_apis/projects/{Uri.EscapeDataString(_project)}?api-version=7.0";
             Log.Info($"GET {projUrl}");
-            var projResp = await _http.GetAsync(projUrl, ct);
+            var projResp = await _http.GetTimedAsync(projUrl, ct);
             Log.Info($"  → {(int)projResp.StatusCode} {projResp.ReasonPhrase}");
             if (!projResp.IsSuccessStatusCode) return;
             using var projDoc = await JsonDocument.ParseAsync(await projResp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
@@ -188,7 +188,7 @@ public sealed class AdoApiClient : IDisposable
             var artifactId = $"vstfs:///CodeReview/CodeReviewId/{_projectId}/{pr.PullRequestId}";
             var url = $"{_baseUrl}/_apis/policy/evaluations?artifactId={artifactId}&api-version=7.0-preview";
             Log.Info($"GET {url}");
-            var resp = await _http.GetAsync(url, ct);
+            var resp = await _http.GetTimedAsync(url, ct);
             Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
 
             if (!resp.IsSuccessStatusCode)
@@ -257,7 +257,7 @@ public sealed class AdoApiClient : IDisposable
         {
             var url = $"{_baseUrl}/_apis/build/definitions?api-version=7.0";
             Log.Info($"GET {url}");
-            var resp = await _http.GetAsync(url, ct);
+            var resp = await _http.GetTimedAsync(url, ct);
             Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
             if (!resp.IsSuccessStatusCode) return result;
 
@@ -289,7 +289,7 @@ public sealed class AdoApiClient : IDisposable
                       + $"&statusFilter=completed&resultFilter=failed"
                       + $"&minTime={Uri.EscapeDataString(minTime)}&api-version=7.0";
             Log.Info($"GET {url}");
-            var resp = await _http.GetAsync(url, ct);
+            var resp = await _http.GetTimedAsync(url, ct);
             Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
             if (!resp.IsSuccessStatusCode) return result;
 
@@ -312,7 +312,7 @@ public sealed class AdoApiClient : IDisposable
             var url = $"{_baseUrl}/_apis/build/builds?definitions={ids}"
                       + "&maxBuildsPerDefinition=1&statusFilter=completed&api-version=7.0";
             Log.Info($"GET {url}");
-            var resp = await _http.GetAsync(url, ct);
+            var resp = await _http.GetTimedAsync(url, ct);
             Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
             if (!resp.IsSuccessStatusCode) return result;
 
@@ -343,7 +343,7 @@ public sealed class AdoApiClient : IDisposable
                       + $"&minTime={Uri.EscapeDataString(since.ToUniversalTime().ToString("O"))}"
                       + "&queryOrder=queueTimeDescending&api-version=7.0";
             Log.Info($"GET {url}");
-            var resp = await _http.GetAsync(url, ct);
+            var resp = await _http.GetTimedAsync(url, ct);
             Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
             if (!resp.IsSuccessStatusCode) return result;
 
@@ -542,7 +542,7 @@ public sealed class AdoApiClient : IDisposable
     private async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken ct)
     {
         Log.Info($"GET {url}");
-        var resp = await _http.GetAsync(url, ct);
+        var resp = await _http.GetTimedAsync(url, ct);
         Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
 
         if (!resp.IsSuccessStatusCode)

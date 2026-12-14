@@ -110,9 +110,7 @@ public sealed class SentryMonitor
 
             // A crash someone has taken leaves the lists of what to pick up, the way a mute does,
             // and comes back the same way. Whoever has it, the user included.
-            issue.IsSetAside = issue.IsAssigned;
-
-            if (issue.IsSetAside && !settings.IsSentryIssueMuted(issue.Id)
+            if (issue.IsAssigned && !settings.IsSentryIssueMuted(issue.Id)
                 && settings.RecordAssigned(issue.Id, issue.RecentUserCount, issue.RecentEventCount)
                 && lastChecked is not null)
             {
@@ -121,7 +119,7 @@ public sealed class SentryMonitor
         }
 
         if (isComplete)
-            settings.PruneAssigned([.. issues.Where(i => i.IsSetAside).Select(i => i.Id)]);
+            settings.PruneAssigned([.. issues.Where(i => i.IsAssigned).Select(i => i.Id)]);
 
         HashSet<string> known = [.. settings.KnownSentryIssues];
         HashSet<string> knownRegressions = [.. settings.KnownSentryRegressions];

@@ -90,9 +90,21 @@ public sealed partial class SentryIssueItem : ObservableObject
 
     /// <summary>
     /// Assigned to someone, whoever it is, so it leaves the lists of what to pick up and waits with
-    /// the muted ones, returning as an alert if it regresses or its recent reach doubles.
+    /// the muted ones, returning as an alert if it regresses or its recent reach doubles. Not when
+    /// its released fix is shown not to have fixed it: then nobody is on it, whoever it is
+    /// assigned to, as the health strip judges it too.
     /// </summary>
-    public bool IsSetAside { get; set; }
+    public bool IsSetAside => IsAssigned && !IsFixDisproved;
+
+    /// <summary>
+    /// Its fix is released, reached the branch at least <see cref="HealthJudge.BuildLag"/> before
+    /// the newest build it is on was made, and it still happens there.
+    /// </summary>
+    public bool IsFixDisproved => FixState == FixState.Released && IsOnCurrentRelease && FixPredatesBuild;
+
+    /// <summary>The fix reached the released branch long enough before the newest build it is on to be in it.</summary>
+    private bool FixPredatesBuild => FixReleasedAt is { } released && NewestBuildMadeAt is { } built
+                                     && released <= built - HealthJudge.BuildLag;
 
     /// <summary>Who has it, and for one set aside, what brings it back. Empty when unassigned.</summary>
     public string AssignedLine
@@ -146,8 +158,7 @@ public sealed partial class SentryIssueItem : ObservableObject
 
     /// <summary>The fix state as the card says it, e.g. "fixed in !4321, not released yet". Empty when unowned.</summary>
     public string FixLine => FixStates.Line(FixState, Reference, IsOnCurrentRelease, NextCut,
-        waitingForBuild: FixReleasedAt is not { } released || NewestBuildMadeAt is not { } built
-                         || released > built - HealthJudge.BuildLag);
+        waitingForBuild: !FixPredatesBuild);
 
     /// <summary>
     /// When the newest current release it is on was made. A fix that reached the released branch

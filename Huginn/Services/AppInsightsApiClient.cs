@@ -127,7 +127,7 @@ public sealed class AppInsightsApiClient : IDisposable
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await token(ct));
 
         Log.Info($"GET {Redact(url)}");
-        HttpResponseMessage resp = await _http.SendAsync(request, ct);
+        HttpResponseMessage resp = await _http.SendTimedAsync(request, ct);
         Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
 
         if (!resp.IsSuccessStatusCode)

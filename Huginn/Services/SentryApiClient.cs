@@ -42,7 +42,7 @@ public sealed class SentryApiClient : IDisposable
     {
         string url = $"{_baseUrl}/organizations/{Uri.EscapeDataString(organizationSlug)}/";
         Log.Info($"GET {url}");
-        HttpResponseMessage resp = await _http.GetAsync(url, ct);
+        HttpResponseMessage resp = await _http.GetTimedAsync(url, ct);
         Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
 
         if (!resp.IsSuccessStatusCode)
@@ -686,7 +686,7 @@ public sealed class SentryApiClient : IDisposable
     private async Task<(JsonDocument Doc, string? Link)> GetPageAsync(string url, CancellationToken ct)
     {
         Log.Info($"GET {url}");
-        HttpResponseMessage resp = await _http.GetAsync(url, ct);
+        HttpResponseMessage resp = await _http.GetTimedAsync(url, ct);
         Log.Info($"  → {(int)resp.StatusCode} {resp.ReasonPhrase}");
 
         if (!resp.IsSuccessStatusCode)

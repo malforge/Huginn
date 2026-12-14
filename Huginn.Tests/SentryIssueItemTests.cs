@@ -44,7 +44,7 @@ public sealed class SentryIssueItemTests
     [Fact]
     public void A_crash_set_aside_says_who_has_it_and_when_it_comes_back()
     {
-        SentryIssueItem issue = new() { AssigneeId = "7", AssigneeName = "Kari Nordmann", IsSetAside = true };
+        SentryIssueItem issue = new() { AssigneeId = "7", AssigneeName = "Kari Nordmann" };
 
         Assert.Equal("assigned to Kari Nordmann · back if its 14-day reach doubles or it regresses", issue.AssignedLine);
     }
@@ -52,9 +52,41 @@ public sealed class SentryIssueItemTests
     [Fact]
     public void A_crash_assigned_to_a_team_names_the_team()
     {
-        SentryIssueItem issue = new() { AssigneeId = "3", AssigneeName = "mobile", AssigneeIsTeam = true, IsSetAside = true };
+        SentryIssueItem issue = new() { AssigneeId = "3", AssigneeName = "mobile", AssigneeIsTeam = true };
 
         Assert.Equal("assigned to team mobile · back if its 14-day reach doubles or it regresses", issue.AssignedLine);
+    }
+
+    private static readonly DateTimeOffset Built = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static SentryIssueItem Released(DateTimeOffset fixReleasedAt) => new()
+    {
+        AssigneeId = "7",
+        AssigneeName = "Kari Nordmann",
+        FixState = FixState.Released,
+        Reference = new WorkReference(54304, null),
+        FixReleasedAt = fixReleasedAt,
+        NewestBuildMadeAt = Built,
+        CurrentReleaseUsers7d = 551,
+    };
+
+    [Fact]
+    public void An_assigned_crash_whose_released_fix_did_not_fix_it_is_not_set_aside()
+    {
+        SentryIssueItem issue = Released(Built.AddDays(-30));
+
+        Assert.False(issue.IsSetAside);
+        Assert.Equal("assigned to Kari Nordmann", issue.AssignedLine);
+        Assert.Equal("released in !54304 but still on the current release", issue.FixLine);
+    }
+
+    [Fact]
+    public void An_assigned_crash_whose_fix_may_postdate_the_build_stays_set_aside()
+    {
+        SentryIssueItem issue = Released(Built.AddDays(-2));
+
+        Assert.True(issue.IsSetAside);
+        Assert.Equal("released in !54304 after the current build", issue.FixLine);
     }
 
     [Theory]
