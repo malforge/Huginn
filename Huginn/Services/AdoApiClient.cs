@@ -477,34 +477,35 @@ public sealed class AdoApiClient : IDisposable
     {
         string repo = $"{_baseUrl}/_apis/git/repositories/{Uri.EscapeDataString(repository)}";
 
-        List<TagRef> tags = [];
-        string? wholePrefix = prefixes.FirstOrDefault();
-        foreach (string prefix in prefixes)
+        List<(string Prefix, JsonDocument Listing)> listings = [];
+        List<TagRef> ordered;
+        try
         {
-            // Peeled, so an annotated tag also names the commit it points at, and a lightweight
-            // one (which names a commit itself) is told apart without a lookup that would answer 404.
-            using JsonDocument? refs = await GetJsonAsync(
-                $"{repo}/refs?filter={Uri.EscapeDataString($"tags/{prefix}")}&peelTags=true&api-version=7.0", ct)
-                ?? throw new HttpRequestException($"Could not list the tags under {prefix} in {repository}");
+            foreach (string prefix in prefixes)
+            {
+                // Peeled, so an annotated tag also names the commit it points at, and a lightweight
+                // one (which names a commit itself) is told apart without a lookup that would answer 404.
+                JsonDocument refs = await GetJsonAsync(
+                    $"{repo}/refs?filter={Uri.EscapeDataString($"tags/{prefix}")}&peelTags=true&api-version=7.0", ct)
+                    ?? throw new HttpRequestException($"Could not list the tags under {prefix} in {repository}");
+                listings.Add((prefix, refs));
+            }
 
-            tags.AddRange(TagRefs(refs.RootElement, prefix == wholePrefix));
+            ordered = Arrange(listings.Select(l => (l.Prefix, l.Listing.RootElement)), prefixes);
+        }
+        finally
+        {
+            foreach ((_, JsonDocument listing) in listings) listing.Dispose();
         }
 
-        if (tags.Count == 0) return null;
-
-        // The prefix is part of the order, so the newest of several kinds is picked by the
-        // part after it.
-        List<TagRef> ordered =
-        [
-            .. tags.OrderByDescending(t => prefixes.Aggregate(t.Name, (n, p) => n.StartsWith(p, StringComparison.Ordinal) ? n[p.Length..] : n),
-                                      NaturalComparer.Instance),
-        ];
+        if (ordered.Count == 0) return null;
 
         TagRef newest = ordered[0];
         DateTimeOffset at = await TagDateAsync(repo, newest.Name, newest.ObjectId, newest.Annotated, ct)
                             ?? throw new HttpRequestException($"Could not read when {newest.Name} was made");
 
-        // A whole deploy whose date cannot be read leaves the comparison out rather than the deploy.
+        // A whole deploy whose date the server will not give leaves the comparison out rather
+        // than the deploy. A request that fails outright fails the read, as for the newest tag.
         Deploy? whole = null;
         if (ordered.FirstOrDefault(t => t.Whole) is { } w)
         {
@@ -521,6 +522,23 @@ public sealed class AdoApiClient : IDisposable
 
     /// <summary>How many of the newest deploy tags are kept, enough for months of deploys.</summary>
     private const int MaxDeployTags = 200;
+
+    /// <summary>
+    /// The tags of each prefix's listing, newest first. Those under the first prefix mark whole
+    /// deploys. The prefix is part of the order, so the newest of several kinds is picked by the
+    /// part after it.
+    /// </summary>
+    public static List<TagRef> Arrange(IEnumerable<(string Prefix, JsonElement Listing)> listings, IReadOnlyCollection<string> prefixes)
+    {
+        string? wholePrefix = prefixes.FirstOrDefault();
+        return
+        [
+            .. listings
+                .SelectMany(l => TagRefs(l.Listing, l.Prefix == wholePrefix))
+                .OrderByDescending(t => prefixes.Aggregate(t.Name, (n, p) => n.StartsWith(p, StringComparison.Ordinal) ? n[p.Length..] : n),
+                                   NaturalComparer.Instance),
+        ];
+    }
 
     /// <summary>One tag as the refs listing gives it.</summary>
     public sealed record TagRef(string Name, string ObjectId, string Commit, bool Annotated, bool Whole);

@@ -34,11 +34,15 @@ public sealed class LiveBuildTests
         return whole with { Whole = whole, Tags = History };
     }
 
-    /// <summary>A partial deploy three hours after the whole release, which went out a day ago.</summary>
-    private static Deploy Hotfixed()
+    /// <summary>A partial deploy <paramref name="ago"/> before now, three hours by default, after the whole release a day ago.</summary>
+    private static Deploy Hotfixed(TimeSpan? ago = null)
     {
         Deploy whole = new(ReleaseTag, Now.AddDays(-1), Release);
-        return new Deploy(HotfixTag, Now.AddHours(-3), Hotfix) { Whole = whole, Tags = [new(HotfixTag, Hotfix, false), .. History] };
+        return new Deploy(HotfixTag, Now - (ago ?? TimeSpan.FromHours(3)), Hotfix)
+        {
+            Whole = whole,
+            Tags = [new(HotfixTag, Hotfix, false), .. History],
+        };
     }
 
     private static LiveBuild Live(string commit, params string[] seen) =>
@@ -143,6 +147,49 @@ public sealed class LiveBuildTests
     }
 
     [Fact]
+    public void Behind_the_whole_deploy_is_amber_even_just_after_a_newer_partial_one()
+    {
+        ServerTile tile = ServerJudge.Judge(Hotfixed(TimeSpan.FromMinutes(20)), [], Now, [Live(Previous)]);
+
+        Assert.Equal(HealthLevel.Amber, tile.Level);
+        Assert.Contains($"build 1e3d822 from {PreviousTag} is live, not 82d1d71 from {ReleaseTag}", tile.Reasons);
+    }
+
+    [Fact]
+    public void An_older_partial_deploy_still_live_after_a_whole_one_is_amber()
+    {
+        ServerTile tile = ServerJudge.Judge(Released(TimeSpan.FromHours(3)), [], Now, [Live("aaaaaaa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6")]);
+
+        Assert.Equal(HealthLevel.Amber, tile.Level);
+        Assert.Contains("but build aaaaaaa from prod-hotfix/20261209-1149-223691 is live", tile.Line);
+    }
+
+    [Fact]
+    public void Only_tags_under_the_first_prefix_are_whole_and_all_are_ordered_newest_first()
+    {
+        using JsonDocument releases = JsonDocument.Parse($$"""
+            {"value": [
+              {"name": "refs/tags/{{PreviousTag}}", "objectId": "{{Previous}}"},
+              {"name": "refs/tags/{{ReleaseTag}}", "objectId": "{{Release}}"}
+            ]}
+            """);
+        using JsonDocument hotfixes = JsonDocument.Parse($$"""
+            {"value": [
+              {"name": "refs/tags/prod-hotfix/20261209-1149-223691", "objectId": "aaaaaaa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6"},
+              {"name": "refs/tags/{{HotfixTag}}", "objectId": "{{Hotfix}}"}
+            ]}
+            """);
+
+        var ordered = AdoApiClient.Arrange(
+            [("prod-release/", releases.RootElement), ("prod-hotfix/", hotfixes.RootElement)],
+            ["prod-release/", "prod-hotfix/"]);
+
+        Assert.Equal([HotfixTag, ReleaseTag, "prod-hotfix/20261209-1149-223691", PreviousTag], ordered.Select(t => t.Name));
+        Assert.Equal([false, true, false, true], ordered.Select(t => t.Whole));
+        Assert.Equal(ReleaseTag, ordered.First(t => t.Whole).Name);
+    }
+
+    [Fact]
     public void A_whole_deploy_still_rolling_out_is_not_amber()
     {
         ServerTile tile = ServerJudge.Judge(Released(TimeSpan.FromMinutes(20)), [], Now, [Live(Previous, Previous, Release)]);
@@ -161,14 +208,14 @@ public sealed class LiveBuildTests
     }
 
     [Fact]
-    public void A_build_no_deploy_tag_names_is_only_named_and_each_service_says_where()
+    public void A_build_no_older_deploy_tag_names_is_only_named_and_each_service_says_where()
     {
         LiveBuild beta = new("beta › mobile", Master, 1, [Master]);
 
         ServerTile tile = ServerJudge.Judge(Released(TimeSpan.FromHours(14)), [], Now, [Live(Release), beta]);
 
         Assert.Equal(HealthLevel.Green, tile.Level);
-        Assert.Contains("build 82d1d71 live on prod › mobile, build 5f2c0a1 live on beta › mobile, not a tagged deploy", tile.Line);
+        Assert.Contains("build 82d1d71 live on prod › mobile, build 5f2c0a1 live on beta › mobile", tile.Line);
     }
 
     [Fact]
@@ -199,5 +246,16 @@ public sealed class LiveBuildTests
 
         Assert.Equal(Release, server.DeployCommit);
         Assert.Equal((Release, 1.0), (server.LiveBuilds.Single().Commit, server.LiveBuilds.Single().Share));
+    }
+
+    [Fact]
+    public void After_a_partial_deploy_the_agent_snapshot_names_the_whole_deploy_the_build_is_judged_against()
+    {
+        ServerTile tile = ServerJudge.Judge(Hotfixed(), [], Now, [Live(Release)]);
+
+        var server = Huginn.Services.Agent.SnapshotBuilder.Health([], tile, tile.Level, "").Server!;
+
+        Assert.Equal((HotfixTag, Hotfix), (server.Deploy, server.DeployCommit));
+        Assert.Equal((ReleaseTag, Release), (server.WholeDeploy, server.WholeDeployCommit));
     }
 }

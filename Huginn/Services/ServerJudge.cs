@@ -16,8 +16,8 @@ namespace Huginn.Services;
 /// before it is amber. So is a service still answering with an older deploy's build an hour
 /// after a newer whole deploy, since then a deploy is tagged as out that the service never got.
 /// A partial deploy, under any prefix but the first, may leave a service alone, so being behind
-/// one is not held against it, and a build no deploy tag names, such as a test environment's, is
-/// only named.
+/// one is not held against it, and a build no older deploy tag names, such as a test
+/// environment's, is only named.
 /// </remarks>
 public static class ServerJudge
 {
@@ -125,7 +125,9 @@ public static class ServerJudge
             return $", build {build.Short} live{where}";
 
         DeployTag? older = wholeAt < 0 ? null : deploy.Tags.Skip(wholeAt + 1).FirstOrDefault(t => SameCommit(build.Commit, t.Commit));
-        if (older is null) return $", build {build.Short} live{where}, not a tagged deploy";
+        // No older tag names it: a test environment's build, or one newer than the tags read so
+        // far, as just after a deploy and before its tag is read. Neither is behind.
+        if (older is null) return $", build {build.Short} live{where}";
 
         // A deploy swaps over in minutes, so the old build answering just after the tag is the
         // rollout, not a fault.

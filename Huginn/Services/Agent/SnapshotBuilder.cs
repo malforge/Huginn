@@ -28,6 +28,8 @@ public static class SnapshotBuilder
             Deploy = server.Deploy?.Tag ?? "",
             DeployedAt = server.Deploy?.At,
             DeployCommit = server.Deploy?.Commit ?? "",
+            WholeDeploy = server.Deploy?.Whole?.Tag ?? "",
+            WholeDeployCommit = server.Deploy?.Whole?.Commit ?? "",
             LiveBuilds = [.. server.Live.Select(b => new AgentLiveBuild { Source = b.Source, Commit = b.Commit, Share = b.Share })],
         },
         Releases =

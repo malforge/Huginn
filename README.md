@@ -46,8 +46,8 @@ Built on [Avalonia](https://avaloniaui.net/) and .NET 10.
   `1.0.0+82d1d71…`, the line names the build answering now. Tags under the
   first deploy prefix mark whole deploys and the rest partial ones, and a
   service still on an older deploy's build an hour after a whole one turns it
-  amber. A partial deploy may leave a service alone, and a build no tag names
-  is only named. Turning red raises a toast, and the taskbar badge takes the color.
+  amber. A partial deploy may leave a service alone, and a build no older tag
+  names is only named. Turning red raises a toast, and the taskbar badge takes the color.
 - **Fix status from notes**: a crash whose Sentry notes name a pull request
   in Azure DevOps' own syntax, `!123`, reads as in progress, fixed but not
   released, or released, once the merge is on the branch releases ship from.

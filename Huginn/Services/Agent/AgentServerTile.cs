@@ -23,6 +23,15 @@ public sealed class AgentServerTile
     /// <summary>The commit the newest deploy tag points at. Empty when not known.</summary>
     public string DeployCommit { get; set; } = "";
 
+    /// <summary>
+    /// The newest whole deploy tag, under the first prefix, the same as <see cref="Deploy"/>
+    /// unless a partial deploy came after it. Live builds are judged against it and the tags since.
+    /// </summary>
+    public string WholeDeploy { get; set; } = "";
+
+    /// <summary>The commit the newest whole deploy tag points at. Empty when not known.</summary>
+    public string WholeDeployCommit { get; set; } = "";
+
     /// <summary>The build answering each watched resource whose server names one.</summary>
     public List<AgentLiveBuild> LiveBuilds { get; set; } = [];
 }
