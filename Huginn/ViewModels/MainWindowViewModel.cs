@@ -2153,17 +2153,20 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         ReadyPolicyStatus = "Loading branch policies…";
+        int load = ++_readyPolicyLoad;
         try
         {
             using var client = new AdoApiClient(Organization.Trim(), Project.Trim(), Pat.Trim());
             List<string> types = await client.GetBranchPolicyTypesAsync();
+            if (load != _readyPolicyLoad) return;
             ShowReadyPolicies([.. ReadyPolicyChoices.Where(p => p.IsSelected).Select(p => p.Name)], types);
             ReadyPolicyStatus = types.Count > 0 ? "" : "No branch policies could be read from the project.";
         }
-        catch (Exception ex)
+        catch (Exception ex) when (load == _readyPolicyLoad)
         {
             ReadyPolicyStatus = $"Branch policies could not be read: {ex.Message}";
         }
+        catch (Exception) { }
     }
 
     private void ShowReadyPolicies(IReadOnlyCollection<string> selected, IReadOnlyCollection<string> offered)
@@ -2181,11 +2184,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Counts the pipeline and Sentry project loads, so one that a newer load has replaced, such as
-    /// one for the project before an import, never fills the picker.
+    /// Counts the pipeline, Sentry project and branch policy loads, so one that a newer load has
+    /// replaced, such as one for the project before an import, never fills the picker.
     /// </summary>
     private int _pipelineLoad;
     private int _sentryProjectLoad;
+    private int _readyPolicyLoad;
 
     [RelayCommand]
     private async Task LoadPipelinesAsync()

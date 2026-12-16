@@ -14,8 +14,9 @@ namespace Huginn.Services;
 /// A field is shared only when it is listed here, so a setting added later stays private until
 /// someone decides otherwise. An export leaves out what is empty or the default, and an import
 /// applies only what the export holds, so sharing never blanks a setting the receiver has, nor
-/// resets one to its default. Settings that only mean something together, the resources and their
-/// services, and what is held back and what is always shown, are applied as one.
+/// resets one to its default. The resources and their services only mean something together, so
+/// they are applied as one. Always-shown subjects are added to the receiver's and never removed,
+/// since each one only ever shows more.
 /// </remarks>
 public sealed partial class TeamSettings
 {
@@ -198,20 +199,20 @@ public sealed partial class TeamSettings
         Strings("DeployTagPrefixes", "Deploy tags", t => t.DeployTagPrefixes, s => s.DeployTagPrefixes, (s, v) => s.DeployTagPrefixes = v, (t, v) => t.DeployTagPrefixes = v),
 
         Strings("IgnoredSubjects", "Held back", t => t.IgnoredSubjects, s => s.IgnoredSubjects, (s, v) => s.IgnoredSubjects = v, (t, v) => t.IgnoredSubjects = v),
-        // Follows what is held back: the exceptions an export carries are the ones made to its patterns.
         new Field(
             "AlwaysShownSubjects", "Always shown",
-            t => t.CarriesSubjects ? (t.AlwaysShownSubjects is { Count: > 0 } a ? string.Join(", ", a) : "none") : null,
+            t => t.AlwaysShownSubjects is { Count: > 0 } a ? string.Join(", ", a) : null,
             s => string.Join(", ", s.AlwaysShownSubjects),
-            (t, s) => { if (t.CarriesSubjects) s.AlwaysShownSubjects = [.. t.AlwaysShownSubjects ?? []]; },
+            (t, s) => { if (t.AlwaysShownSubjects is { Count: > 0 }) s.AlwaysShownSubjects = AlwaysShownAfter(t, s); },
             (s, t) => t.AlwaysShownSubjects = s.AlwaysShownSubjects.Count > 0 ? [.. s.AlwaysShownSubjects] : null,
-            t => t.CarriesSubjects ? string.Join(", ", t.AlwaysShownSubjects ?? []) : null,
-            s => string.Join(", ", s.AlwaysShownSubjects)),
+            Merged: (t, s) => t.AlwaysShownSubjects is { Count: > 0 } ? string.Join(", ", AlwaysShownAfter(t, s)) : null),
     ];
 
     private bool CarriesResources => WatchedAppInsights is { Count: > 0 } || AppInsightsRoles is { Count: > 0 };
 
-    private bool CarriesSubjects => IgnoredSubjects is { Count: > 0 } || AlwaysShownSubjects is { Count: > 0 };
+    /// <summary>The receiver's always-shown subjects with the export's added after them.</summary>
+    private static List<string> AlwaysShownAfter(TeamSettings shared, AppSettings settings) =>
+        [.. settings.AlwaysShownSubjects.Concat(shared.AlwaysShownSubjects ?? []).Distinct(StringComparer.Ordinal)];
 
     private static string Count(int n, string noun) => $"{n} {noun}{(n == 1 ? "" : "s")}";
 
@@ -256,7 +257,8 @@ public sealed partial class TeamSettings
     /// <summary>
     /// One shared setting. <c>Shared</c> is null when the export does not hold it. Two values are
     /// the same when their keys match, which defaults to what is shown, so a list of ids shown as a
-    /// count still notices a different set of the same size.
+    /// count still notices a different set of the same size. <c>Merged</c>, for a setting the
+    /// import adds to, gives the value it would end up with.
     /// </summary>
     private sealed record Field(
         string Name,
@@ -266,14 +268,15 @@ public sealed partial class TeamSettings
         Action<TeamSettings, AppSettings> Apply,
         Action<AppSettings, TeamSettings> Export,
         Func<TeamSettings, string?>? SharedKey = null,
-        Func<AppSettings, string?>? OwnKey = null)
+        Func<AppSettings, string?>? OwnKey = null,
+        Func<TeamSettings, AppSettings, string?>? Merged = null)
     {
         public string? OwnKeyOf(AppSettings settings) => (OwnKey ?? (s => Own(s)))(settings);
 
         public TeamSettingChange? Change(TeamSettings shared, AppSettings settings)
         {
-            if (Shared(shared) is not { } after) return null;
-            string? newKey = (SharedKey ?? Shared)(shared);
+            if ((Merged is null ? Shared(shared) : Merged(shared, settings)) is not { } after) return null;
+            string? newKey = Merged is null ? (SharedKey ?? Shared)(shared) : after;
             string? oldKey = OwnKeyOf(settings);
             if (string.Equals(newKey, oldKey, StringComparison.Ordinal)) return null;
             string before = Own(settings);

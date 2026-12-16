@@ -145,6 +145,10 @@ public sealed class TeamSettingsTests
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "sentryRegionUrl": "http://de.sentry.io" }""", "The export's Sentry region is not a sentry.io address. A self-hosted Sentry is typed under Settings, Sentry.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "sentryRegionUrl": "https://sentry.io.example.com" }""", "The export's Sentry region is not a sentry.io address. A self-hosted Sentry is typed under Settings, Sentry.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "ignoredSubjects": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
+    [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "alwaysShownSubjects": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
+    [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "readyMayWaitOn": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
+    [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "watchedSentryProjects": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
+    [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "deployTagPrefixes": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "watchedAppInsights": { "app-1": null } }""", "The export holds an empty entry, so it was edited or cut short.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "appInsightsRoles": { "app-1": null } }""", "The export holds an empty entry, so it was edited or cut short.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "appInsightsRoles": { "app-1": [null] } }""", "The export holds an empty entry, so it was edited or cut short.")]
@@ -228,16 +232,32 @@ public sealed class TeamSettingsTests
     }
 
     [Fact]
-    public void Held_back_subjects_come_with_their_exceptions_and_clear_the_receivers_own()
+    public void Always_shown_subjects_are_added_to_the_receivers_and_never_removed()
     {
         AppSettings sender = Team();
+        sender.IgnoredSubjects = ["GET /internal*"];
+        sender.AlwaysShownSubjects = ["GET /api/rare-report"];
+        AppSettings receiver = Team();
+
+        TeamSettings shared = TeamSettings.Parse(TeamSettings.From(sender).ToJson(), out _)!;
+        Assert.Contains(new TeamSettingChange("Always shown", "POST /login", "POST /login, GET /api/rare-report"), shared.ChangesTo(receiver));
+        shared.ApplyTo(receiver);
+
+        Assert.Equal(["POST /login", "GET /api/rare-report"], receiver.AlwaysShownSubjects);
+    }
+
+    [Fact]
+    public void Held_back_subjects_without_exceptions_keep_the_receivers_own()
+    {
+        AppSettings sender = Team();
+        sender.IgnoredSubjects = ["GET /internal*"];
         sender.AlwaysShownSubjects = [];
         AppSettings receiver = Team();
 
         TeamSettings shared = TeamSettings.Parse(TeamSettings.From(sender).ToJson(), out _)!;
-        Assert.Contains(new TeamSettingChange("Always shown", "POST /login", "none"), shared.ChangesTo(receiver));
+        Assert.DoesNotContain(shared.ChangesTo(receiver), c => c.Setting == "Always shown");
         shared.ApplyTo(receiver);
 
-        Assert.Empty(receiver.AlwaysShownSubjects);
+        Assert.Equal(["POST /login"], receiver.AlwaysShownSubjects);
     }
 }
