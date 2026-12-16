@@ -25,6 +25,7 @@ public sealed class TeamSettingsTests
         nameof(AppSettings.AdoEnabled), nameof(AppSettings.SentryEnabled), nameof(AppSettings.AppInsightsEnabled),
         nameof(AppSettings.FocusedPane), nameof(AppSettings.NotifyPullRequests), nameof(AppSettings.NotifyBuilds),
         nameof(AppSettings.NotifyCrashes), nameof(AppSettings.NotifyServices), nameof(AppSettings.AgentToken),
+        nameof(AppSettings.IgnoredSubjects), nameof(AppSettings.AlwaysShownSubjects),
     ];
 
     private sealed class Vault : ICredentialStore
@@ -56,8 +57,6 @@ public sealed class TeamSettingsTests
         CallerGaveUpCodes = [499, 498],
         DeployRepository = "Fabrikam",
         DeployTagPrefixes = ["prod-release/", "prod-hotfix/"],
-        IgnoredSubjects = ["GET /health*"],
-        AlwaysShownSubjects = ["POST /login"],
     };
 
     [Fact]
@@ -87,6 +86,8 @@ public sealed class TeamSettingsTests
         settings.FlaggedSentryIssues["issue-1"] = "mine";
         settings.WindowX = 1234;
         settings.NotifyBuilds = false;
+        settings.IgnoredSubjects = ["GET /mine*"];
+        settings.AlwaysShownSubjects = ["POST /mine"];
 
         string json = TeamSettings.From(settings).ToJson();
 
@@ -96,6 +97,7 @@ public sealed class TeamSettingsTests
         Assert.DoesNotContain("finding-1", json);
         Assert.DoesNotContain("issue-1", json);
         Assert.DoesNotContain("1234", json);
+        Assert.DoesNotContain("/mine", json);
         Assert.DoesNotContain("notify", json, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("\"huginn\": \"huginn-team-settings\"", json);
         Assert.Contains("\"sentryReleaseCutDay\": \"Thursday\"", json);
@@ -133,7 +135,6 @@ public sealed class TeamSettingsTests
         Assert.Equal([12, 34], receiver.WatchedPipelineIds);
         Assert.Equal("https://de.sentry.io", receiver.SentryRegionUrl);
         Assert.Equal(360, receiver.AppInsightsWindowMinutes);
-        Assert.Equal(["GET /health*"], receiver.IgnoredSubjects);
     }
 
     [Theory]
@@ -144,8 +145,6 @@ public sealed class TeamSettingsTests
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "sentryRegionUrl": "https://sentry.example.com" }""", "The export's Sentry region is not a sentry.io address. A self-hosted Sentry is typed under Settings, Sentry.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "sentryRegionUrl": "http://de.sentry.io" }""", "The export's Sentry region is not a sentry.io address. A self-hosted Sentry is typed under Settings, Sentry.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "sentryRegionUrl": "https://sentry.io.example.com" }""", "The export's Sentry region is not a sentry.io address. A self-hosted Sentry is typed under Settings, Sentry.")]
-    [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "ignoredSubjects": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
-    [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "alwaysShownSubjects": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "readyMayWaitOn": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "watchedSentryProjects": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
     [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "deployTagPrefixes": [null] }""", "The export holds an empty entry, so it was edited or cut short.")]
@@ -189,8 +188,7 @@ public sealed class TeamSettingsTests
               "organization": "", "project": "  ",
               "watchedPipelineIds": [], "readyMayWaitOn": [], "callerGaveUpCodes": [],
               "watchedSentryProjects": [], "deployTagPrefixes": [],
-              "watchedAppInsights": {}, "appInsightsRoles": {},
-              "ignoredSubjects": [], "alwaysShownSubjects": []
+              "watchedAppInsights": {}, "appInsightsRoles": {}
             }
             """;
         AppSettings receiver = Team();
@@ -229,35 +227,5 @@ public sealed class TeamSettingsTests
         shared.ApplyTo(receiver);
 
         Assert.Empty(receiver.AppInsightsRoles);
-    }
-
-    [Fact]
-    public void Always_shown_subjects_are_added_to_the_receivers_and_never_removed()
-    {
-        AppSettings sender = Team();
-        sender.IgnoredSubjects = ["GET /internal*"];
-        sender.AlwaysShownSubjects = ["GET /api/rare-report"];
-        AppSettings receiver = Team();
-
-        TeamSettings shared = TeamSettings.Parse(TeamSettings.From(sender).ToJson(), out _)!;
-        Assert.Contains(new TeamSettingChange("Always shown", "POST /login", "POST /login, GET /api/rare-report"), shared.ChangesTo(receiver));
-        shared.ApplyTo(receiver);
-
-        Assert.Equal(["POST /login", "GET /api/rare-report"], receiver.AlwaysShownSubjects);
-    }
-
-    [Fact]
-    public void Held_back_subjects_without_exceptions_keep_the_receivers_own()
-    {
-        AppSettings sender = Team();
-        sender.IgnoredSubjects = ["GET /internal*"];
-        sender.AlwaysShownSubjects = [];
-        AppSettings receiver = Team();
-
-        TeamSettings shared = TeamSettings.Parse(TeamSettings.From(sender).ToJson(), out _)!;
-        Assert.DoesNotContain(shared.ChangesTo(receiver), c => c.Setting == "Always shown");
-        shared.ApplyTo(receiver);
-
-        Assert.Equal(["POST /login"], receiver.AlwaysShownSubjects);
     }
 }

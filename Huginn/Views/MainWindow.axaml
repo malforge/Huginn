@@ -996,7 +996,7 @@
 
                             <TextBlock Classes="group" Text="Share with colleagues" Margin="0,12,0,0"/>
                             <TextBlock Classes="pagenote"
-                                       Text="Connections, watched pipelines, projects and resources, deploy tags and held-back subjects. Never a token, and nothing set for you alone, such as mutes, flags or notifications. A setting left empty or at its default is left out, so it never overwrites a colleague's, and so is a self-hosted Sentry address."/>
+                                       Text="Connections, watched pipelines, projects and resources, and deploy tags. Never a token, and nothing set for you alone, such as mutes, flags, what is held back or always shown, or notifications. A setting left empty or at its default is left out, so it never overwrites a colleague's, and so is a self-hosted Sentry address."/>
                             <WrapPanel Orientation="Horizontal">
                                 <Button Content="Copy to clipboard" Margin="0,0,8,8" Command="{Binding CopyTeamSettingsCommand}"/>
                                 <Button Content="Save to file…" Margin="0,0,8,8" Command="{Binding SaveTeamSettingsCommand}"/>

@@ -8,15 +8,15 @@ namespace Huginn.Services;
 
 /// <summary>
 /// The settings a team shares: where to connect, what to watch and how to read it. Never a token,
-/// and nothing one person set for themselves, such as mutes, flags, notifications or the window position.
+/// and nothing one person set for themselves, such as mutes, flags, what they hold back or always
+/// show, notifications or the window position.
 /// </summary>
 /// <remarks>
 /// A field is shared only when it is listed here, so a setting added later stays private until
 /// someone decides otherwise. An export leaves out what is empty or the default, and an import
 /// applies only what the export holds, so sharing never blanks a setting the receiver has, nor
 /// resets one to its default. The resources and their services only mean something together, so
-/// they are applied as one. Always-shown subjects are added to the receiver's and never removed,
-/// since each one only ever shows more.
+/// they are applied as one.
 /// </remarks>
 public sealed partial class TeamSettings
 {
@@ -47,9 +47,6 @@ public sealed partial class TeamSettings
     public List<int>? CallerGaveUpCodes { get; set; }
     public string? DeployRepository { get; set; }
     public List<string>? DeployTagPrefixes { get; set; }
-
-    public List<string>? IgnoredSubjects { get; set; }
-    public List<string>? AlwaysShownSubjects { get; set; }
 
     /// <summary>The names of the <see cref="AppSettings"/> properties an export carries.</summary>
     public static IReadOnlyList<string> SharedNames => [.. Fields.Select(f => f.Name)];
@@ -127,7 +124,7 @@ public sealed partial class TeamSettings
 
     private bool HoldsEmptyEntry()
     {
-        List<string>?[] lists = [ReadyMayWaitOn, WatchedSentryProjects, DeployTagPrefixes, IgnoredSubjects, AlwaysShownSubjects];
+        List<string>?[] lists = [ReadyMayWaitOn, WatchedSentryProjects, DeployTagPrefixes];
         return lists.Any(l => l?.Any(e => e is null) == true)
             || WatchedAppInsights?.Values.Any(v => v is null) == true
             || AppInsightsRoles?.Values.Any(v => v is null || v.Any(e => e is null)) == true;
@@ -198,21 +195,10 @@ public sealed partial class TeamSettings
         Text("DeployRepository", "Deploy repository", t => t.DeployRepository, s => s.DeployRepository, (s, v) => s.DeployRepository = v, (t, v) => t.DeployRepository = v),
         Strings("DeployTagPrefixes", "Deploy tags", t => t.DeployTagPrefixes, s => s.DeployTagPrefixes, (s, v) => s.DeployTagPrefixes = v, (t, v) => t.DeployTagPrefixes = v),
 
-        Strings("IgnoredSubjects", "Held back", t => t.IgnoredSubjects, s => s.IgnoredSubjects, (s, v) => s.IgnoredSubjects = v, (t, v) => t.IgnoredSubjects = v),
-        new Field(
-            "AlwaysShownSubjects", "Always shown",
-            t => t.AlwaysShownSubjects is { Count: > 0 } a ? string.Join(", ", a) : null,
-            s => string.Join(", ", s.AlwaysShownSubjects),
-            (t, s) => { if (t.AlwaysShownSubjects is { Count: > 0 }) s.AlwaysShownSubjects = AlwaysShownAfter(t, s); },
-            (s, t) => t.AlwaysShownSubjects = s.AlwaysShownSubjects.Count > 0 ? [.. s.AlwaysShownSubjects] : null,
-            Merged: (t, s) => t.AlwaysShownSubjects is { Count: > 0 } ? string.Join(", ", AlwaysShownAfter(t, s)) : null),
     ];
 
     private bool CarriesResources => WatchedAppInsights is { Count: > 0 } || AppInsightsRoles is { Count: > 0 };
 
-    /// <summary>The receiver's always-shown subjects with the export's added after them.</summary>
-    private static List<string> AlwaysShownAfter(TeamSettings shared, AppSettings settings) =>
-        [.. settings.AlwaysShownSubjects.Concat(shared.AlwaysShownSubjects ?? []).Distinct(StringComparer.Ordinal)];
 
     private static string Count(int n, string noun) => $"{n} {noun}{(n == 1 ? "" : "s")}";
 
@@ -257,8 +243,7 @@ public sealed partial class TeamSettings
     /// <summary>
     /// One shared setting. <c>Shared</c> is null when the export does not hold it. Two values are
     /// the same when their keys match, which defaults to what is shown, so a list of ids shown as a
-    /// count still notices a different set of the same size. <c>Merged</c>, for a setting the
-    /// import adds to, gives the value it would end up with.
+    /// count still notices a different set of the same size.
     /// </summary>
     private sealed record Field(
         string Name,
@@ -268,15 +253,14 @@ public sealed partial class TeamSettings
         Action<TeamSettings, AppSettings> Apply,
         Action<AppSettings, TeamSettings> Export,
         Func<TeamSettings, string?>? SharedKey = null,
-        Func<AppSettings, string?>? OwnKey = null,
-        Func<TeamSettings, AppSettings, string?>? Merged = null)
+        Func<AppSettings, string?>? OwnKey = null)
     {
         public string? OwnKeyOf(AppSettings settings) => (OwnKey ?? (s => Own(s)))(settings);
 
         public TeamSettingChange? Change(TeamSettings shared, AppSettings settings)
         {
-            if ((Merged is null ? Shared(shared) : Merged(shared, settings)) is not { } after) return null;
-            string? newKey = Merged is null ? (SharedKey ?? Shared)(shared) : after;
+            if (Shared(shared) is not { } after) return null;
+            string? newKey = (SharedKey ?? Shared)(shared);
             string? oldKey = OwnKeyOf(settings);
             if (string.Equals(newKey, oldKey, StringComparison.Ordinal)) return null;
             string before = Own(settings);

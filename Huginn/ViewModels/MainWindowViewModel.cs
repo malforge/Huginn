@@ -834,8 +834,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         ComponentPickerStatus = "";
         ShowReadyPolicies(_settings.ReadyMayWaitOn, []);
         ShowConnectionFields();
-        RefreshIgnoredPatterns();
-        RefreshAlwaysShown();
         _settingsOnOpen = ConnectionFingerprint();
 
         CancelImport();
