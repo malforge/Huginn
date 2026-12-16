@@ -616,7 +616,7 @@
                                                  PlaceholderText="prefixes, e.g. deploy/"/>
                                     </Grid>
                                     <TextBlock Classes="pagenote" TextWrapping="Wrap"
-                                               Text="The Azure DevOps repository whose tags mark a deploy, and the tag prefixes, comma separated. The newest tag is the live deploy, and a failure that starts after it turns the strip red."/>
+                                               Text="The Azure DevOps repository whose tags mark a deploy, and the tag prefixes, comma separated. The newest tag is the live deploy, and a failure that starts after it turns the strip red. Tags under the first prefix mark whole deploys and the rest partial ones: a service whose server names its build still on an older deploy an hour after a whole one turns it amber."/>
 
                                     <TextBlock Classes="fieldlabel" Text="Active people metric"/>
                                     <TextBox Text="{Binding ActiveUsersMetric}" PlaceholderText="e.g. app.active_users"/>

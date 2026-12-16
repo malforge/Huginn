@@ -43,8 +43,11 @@ Built on [Avalonia](https://avaloniaui.net/) and .NET 10.
   and nobody on it: a crash someone has, or whose fix is merged, is amber. The
   server line names the newest deploy tag, and a failure that started after
   it is red. Where the server puts its commit in `application_Version`, e.g.
-  `1.0.0+82d1d71…`, the line names the build answering now, and turns amber
-  when an hour after a deploy it is not the commit the tag points at. Turning red raises a toast, and the taskbar badge takes the color.
+  `1.0.0+82d1d71…`, the line names the build answering now. Tags under the
+  first deploy prefix mark whole deploys and the rest partial ones, and a
+  service still on an older deploy's build an hour after a whole one turns it
+  amber. A partial deploy may leave a service alone, and a build no tag names
+  is only named. Turning red raises a toast, and the taskbar badge takes the color.
 - **Fix status from notes**: a crash whose Sentry notes name a pull request
   in Azure DevOps' own syntax, `!123`, reads as in progress, fixed but not
   released, or released, once the merge is on the branch releases ship from.

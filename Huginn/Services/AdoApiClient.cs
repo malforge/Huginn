@@ -467,41 +467,80 @@ public sealed class AdoApiClient : IDisposable
     /// version numbers order correctly. Null when there is none; a request that fails throws, so
     /// the caller can tell "no deploy" from "could not look".
     /// </summary>
+    /// <remarks>
+    /// Tags under the first prefix mark whole deploys and those under the others partial ones.
+    /// The deploy also carries every tag found, newest first, and the newest whole deploy with
+    /// its date, so a service can be told to be behind a whole deploy rather than only off the
+    /// newest tag, which a partial deploy that left it alone would make it.
+    /// </remarks>
     public async Task<Deploy?> GetNewestTagAsync(string repository, IReadOnlyCollection<string> prefixes, CancellationToken ct = default)
     {
         string repo = $"{_baseUrl}/_apis/git/repositories/{Uri.EscapeDataString(repository)}";
 
-        // Peeled, so an annotated tag also names the commit it points at, and a lightweight one
-        // (which names a commit itself) is told apart without a lookup that would answer 404.
-        List<(string Name, string ObjectId, string Commit, bool Annotated)> tags = [];
+        List<TagRef> tags = [];
+        string? wholePrefix = prefixes.FirstOrDefault();
         foreach (string prefix in prefixes)
         {
+            // Peeled, so an annotated tag also names the commit it points at, and a lightweight
+            // one (which names a commit itself) is told apart without a lookup that would answer 404.
             using JsonDocument? refs = await GetJsonAsync(
                 $"{repo}/refs?filter={Uri.EscapeDataString($"tags/{prefix}")}&peelTags=true&api-version=7.0", ct)
                 ?? throw new HttpRequestException($"Could not list the tags under {prefix} in {repository}");
 
-            foreach (JsonElement entry in refs.RootElement.GetProperty("value").EnumerateArray())
-            {
-                string name = (entry.GetProperty("name").GetString() ?? "").Replace("refs/tags/", "");
-                bool annotated = entry.TryGetProperty("peeledObjectId", out JsonElement peeled)
-                                 && peeled.ValueKind == JsonValueKind.String && peeled.GetString() is { Length: > 0 };
-                string id = entry.GetProperty("objectId").GetString() ?? "";
-                tags.Add((name, id, annotated ? peeled.GetString()! : id, annotated));
-            }
+            tags.AddRange(TagRefs(refs.RootElement, prefix == wholePrefix));
         }
 
         if (tags.Count == 0) return null;
 
         // The prefix is part of the order, so the newest of several kinds is picked by the
         // part after it.
-        (string newestName, string objectId, string commit, bool isAnnotated) = tags
-            .OrderByDescending(t => prefixes.Aggregate(t.Name, (n, p) => n.StartsWith(p, StringComparison.Ordinal) ? n[p.Length..] : n),
-                               NaturalComparer.Instance)
-            .First();
+        List<TagRef> ordered =
+        [
+            .. tags.OrderByDescending(t => prefixes.Aggregate(t.Name, (n, p) => n.StartsWith(p, StringComparison.Ordinal) ? n[p.Length..] : n),
+                                      NaturalComparer.Instance),
+        ];
 
-        DateTimeOffset at = await TagDateAsync(repo, newestName, objectId, isAnnotated, ct)
-                            ?? throw new HttpRequestException($"Could not read when {newestName} was made");
-        return new Deploy(newestName, at, commit);
+        TagRef newest = ordered[0];
+        DateTimeOffset at = await TagDateAsync(repo, newest.Name, newest.ObjectId, newest.Annotated, ct)
+                            ?? throw new HttpRequestException($"Could not read when {newest.Name} was made");
+
+        // A whole deploy whose date cannot be read leaves the comparison out rather than the deploy.
+        Deploy? whole = null;
+        if (ordered.FirstOrDefault(t => t.Whole) is { } w)
+        {
+            DateTimeOffset? wholeAt = ReferenceEquals(w, newest) ? at : await TagDateAsync(repo, w.Name, w.ObjectId, w.Annotated, ct);
+            if (wholeAt is { } wa) whole = new Deploy(w.Name, wa, w.Commit);
+        }
+
+        return new Deploy(newest.Name, at, newest.Commit)
+        {
+            Whole = whole,
+            Tags = [.. ordered.Take(MaxDeployTags).Select(t => new DeployTag(t.Name, t.Commit, t.Whole))],
+        };
+    }
+
+    /// <summary>How many of the newest deploy tags are kept, enough for months of deploys.</summary>
+    private const int MaxDeployTags = 200;
+
+    /// <summary>One tag as the refs listing gives it.</summary>
+    public sealed record TagRef(string Name, string ObjectId, string Commit, bool Annotated, bool Whole);
+
+    /// <summary>
+    /// The tags of a peeled refs listing, each with the commit it points at: an annotated tag's
+    /// peeled id, or a lightweight tag's own id, which already names a commit.
+    /// </summary>
+    public static IEnumerable<TagRef> TagRefs(JsonElement listing, bool whole)
+    {
+        foreach (JsonElement entry in listing.GetProperty("value").EnumerateArray())
+        {
+            string name = (entry.GetProperty("name").GetString() ?? "").Replace("refs/tags/", "");
+            string id = entry.GetProperty("objectId").GetString() ?? "";
+            string? peeled = entry.TryGetProperty("peeledObjectId", out JsonElement p) && p.ValueKind == JsonValueKind.String
+                ? p.GetString()
+                : null;
+            bool annotated = peeled is { Length: > 0 };
+            yield return new TagRef(name, id, annotated ? peeled! : id, annotated, whole);
+        }
     }
 
     /// <summary>

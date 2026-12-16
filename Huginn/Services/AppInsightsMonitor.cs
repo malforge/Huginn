@@ -580,11 +580,11 @@ public sealed class AppInsightsMonitor
         AppInsightsApiClient client, IReadOnlyList<AppInsightsComponent> components, CancellationToken ct)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        foreach (string gone in _live.Keys.Where(k => components.All(c => c.DisplayName != k)).ToList()) _live.Remove(gone);
+        foreach (string gone in _live.Keys.Where(k => components.All(c => LiveKey(c) != k)).ToList()) _live.Remove(gone);
 
         foreach (AppInsightsComponent component in components)
         {
-            if (_live.TryGetValue(component.DisplayName, out var cached) && now - cached.Read < LiveBuildLifetime) continue;
+            if (_live.TryGetValue(LiveKey(component), out var cached) && now - cached.Read < LiveBuildLifetime) continue;
 
             try
             {
@@ -595,7 +595,7 @@ public sealed class AppInsightsMonitor
                     | summarize calls = sum(itemCount) by version = application_Version
                     """, ct);
 
-                _live[component.DisplayName] = (now, FromVersions(component.DisplayName, versions));
+                _live[LiveKey(component)] = (now, FromVersions(component.DisplayName, versions));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -603,6 +603,12 @@ public sealed class AppInsightsMonitor
             }
         }
     }
+
+    /// <summary>
+    /// A resource by its id, so two of the same name do not share a reading, and by its roles, so
+    /// a change of roles is read afresh rather than taken from the old scope.
+    /// </summary>
+    private static string LiveKey(AppInsightsComponent component) => component.AppId + "|" + component.DisplayName;
 
     /// <summary>
     /// The commit that answered most of the requests, from versions of the form

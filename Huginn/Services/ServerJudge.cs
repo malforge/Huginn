@@ -13,8 +13,11 @@ namespace Huginn.Services;
 /// installs alone, or only because the caller gave up, is left out, as is anything muted, which
 /// is how a known fault is acknowledged, and anything that has stopped failing. A failure that began after the newest deploy is red,
 /// since the deploy is the likeliest cause and the cheapest moment to act. One already going
-/// before it is amber. So is a build other than the deploy's answering an hour after it, since
-/// then the tag says something went out that is not what runs.
+/// before it is amber. So is a service still answering with an older deploy's build an hour
+/// after a newer whole deploy, since then a deploy is tagged as out that the service never got.
+/// A partial deploy, under any prefix but the first, may leave a service alone, so being behind
+/// one is not held against it, and a build no deploy tag names, such as a test environment's, is
+/// only named.
 /// </remarks>
 public static class ServerJudge
 {
@@ -58,24 +61,11 @@ public static class ServerJudge
         foreach (LiveBuild build in live ?? [])
         {
             string where = live!.Count > 1 ? $" on {build.Source}" : "";
-            if (deploy is null || deploy.Commit.Length == 0 || SameCommit(build.Commit, deploy.Commit))
-            {
-                deployed += $", build {build.Short} live{where}";
-            }
-            else if (now - deploy.At < Margin)
-            {
-                // A deploy swaps over in minutes, so the old build answering just after the tag
-                // is the rollout, not a fault.
-                deployed += build.Commits.Any(c => SameCommit(c, deploy.Commit))
-                    ? $", build {Short(deploy.Commit)} rolling out{where}"
-                    : $", build {build.Short} still live{where}";
-            }
-            else
-            {
-                deployed += $", but build {build.Short} is live{where}";
-                reasons.Add($"build {build.Short} is live{where}, not {Short(deploy.Commit)} that {deploy.Tag} tagged");
-                if (level < HealthLevel.Amber) level = HealthLevel.Amber;
-            }
+            deployed += LiveClause(deploy, build, where, now, out string? behind);
+            if (behind is null) continue;
+
+            reasons.Add(behind);
+            if (level < HealthLevel.Amber) level = HealthLevel.Amber;
         }
 
         List<string> parts = ["Server", deployed];
@@ -110,6 +100,44 @@ public static class ServerJudge
         return finding.FirstFailed is { } first
                && deploy.At > now - TimeSpan.FromMinutes(finding.WindowMinutes) + Margin
                && first > deploy.At;
+    }
+
+    /// <summary>
+    /// What the line says about one service's live build, and why it is behind when it is.
+    /// The newest whole deploy and every tag after it are current; a tag before it is behind.
+    /// </summary>
+    private static string LiveClause(Deploy? deploy, LiveBuild build, string where, DateTimeOffset now, out string? behind)
+    {
+        behind = null;
+        Deploy? whole = deploy?.Whole;
+        if (whole is null || whole.Commit.Length == 0) return $", build {build.Short} live{where}";
+
+        int wholeAt = -1;
+        for (int i = 0; i < deploy!.Tags.Count; i++)
+        {
+            if (deploy.Tags[i].Tag != whole.Tag) continue;
+            wholeAt = i;
+            break;
+        }
+
+        IEnumerable<DeployTag> current = wholeAt < 0 ? [] : deploy.Tags.Take(wholeAt + 1);
+        if (SameCommit(build.Commit, whole.Commit) || current.Any(t => SameCommit(build.Commit, t.Commit)))
+            return $", build {build.Short} live{where}";
+
+        DeployTag? older = wholeAt < 0 ? null : deploy.Tags.Skip(wholeAt + 1).FirstOrDefault(t => SameCommit(build.Commit, t.Commit));
+        if (older is null) return $", build {build.Short} live{where}, not a tagged deploy";
+
+        // A deploy swaps over in minutes, so the old build answering just after the tag is the
+        // rollout, not a fault.
+        if (now - whole.At < Margin)
+        {
+            return build.Commits.Any(c => SameCommit(c, whole.Commit))
+                ? $", build {Short(whole.Commit)} rolling out{where}"
+                : $", build {build.Short} still live{where}";
+        }
+
+        behind = $"build {build.Short} from {older.Tag} is live{where}, not {Short(whole.Commit)} from {whole.Tag}";
+        return $", but build {build.Short} from {older.Tag} is live{where}";
     }
 
     /// <summary>One commit when either is a prefix of the other, since either side may quote it short.</summary>
