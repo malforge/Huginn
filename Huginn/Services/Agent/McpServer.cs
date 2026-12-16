@@ -194,9 +194,10 @@ public static class McpServer
             + "and its commit (deployCommit), the newest whole deploy, under the first prefix, "
             + "and its commit (wholeDeploy, wholeDeployCommit), and liveBuilds: per resource "
             + "whose server puts its commit in application_Version, the commit answering most of "
-            + "the last half hour's requests and its share, below 1 while a deploy rolls out. A "
-            + "live build is current when it is the whole deploy's or a later tag's; a partial "
-            + "deploy may leave a service on the whole deploy's commit.",
+            + "the last half hour's requests and its share, below 1 while a deploy rolls out. "
+            + "The server's level, reasons and line are the verdict on those builds, judged "
+            + "against every tag Huginn read; the commits are context, and a partial deploy may "
+            + "leave a service on an earlier one.",
             new JsonObject()),
 
         Tool("huginn_pull_requests",

@@ -186,7 +186,7 @@ public sealed class LiveBuildTests
 
         Assert.Equal([HotfixTag, ReleaseTag, "prod-hotfix/20261209-1149-223691", PreviousTag], ordered.Select(t => t.Name));
         Assert.Equal([false, true, false, true], ordered.Select(t => t.Whole));
-        Assert.Equal(ReleaseTag, ordered.First(t => t.Whole).Name);
+        Assert.Equal(ReleaseTag, AdoApiClient.NewestWhole(ordered)!.Name);
     }
 
     [Fact]
@@ -216,6 +216,7 @@ public sealed class LiveBuildTests
 
         Assert.Equal(HealthLevel.Green, tile.Level);
         Assert.Contains("build 82d1d71 live on prod › mobile, build 5f2c0a1 live on beta › mobile", tile.Line);
+        Assert.DoesNotContain("not a tagged deploy", tile.Line);
     }
 
     [Fact]

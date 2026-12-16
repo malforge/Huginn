@@ -507,7 +507,7 @@ public sealed class AdoApiClient : IDisposable
         // A whole deploy whose date the server will not give leaves the comparison out rather
         // than the deploy. A request that fails outright fails the read, as for the newest tag.
         Deploy? whole = null;
-        if (ordered.FirstOrDefault(t => t.Whole) is { } w)
+        if (NewestWhole(ordered) is { } w)
         {
             DateTimeOffset? wholeAt = ReferenceEquals(w, newest) ? at : await TagDateAsync(repo, w.Name, w.ObjectId, w.Annotated, ct);
             if (wholeAt is { } wa) whole = new Deploy(w.Name, wa, w.Commit);
@@ -539,6 +539,9 @@ public sealed class AdoApiClient : IDisposable
                                    NaturalComparer.Instance),
         ];
     }
+
+    /// <summary>The newest whole deploy of tags arranged newest first, null when there is none.</summary>
+    public static TagRef? NewestWhole(IReadOnlyList<TagRef> ordered) => ordered.FirstOrDefault(t => t.Whole);
 
     /// <summary>One tag as the refs listing gives it.</summary>
     public sealed record TagRef(string Name, string ObjectId, string Commit, bool Annotated, bool Whole);
