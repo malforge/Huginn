@@ -156,6 +156,19 @@ the macOS Keychain, never in a settings file.
 Settings are saved when you close the panel or the window, so an edit
 interrupted by a restart is not thrown away.
 
+### Sharing settings with colleagues
+
+Under Settings, General, **Copy to clipboard** or **Save to file…** exports
+the setup a team shares: the connections, watched pipelines, Sentry projects
+and Application Insights resources, deploy tags and held-back subjects. It
+never holds a token, nor anything set for one person, such as mutes, flags or
+notifications. A setting left empty or at its default is left out.
+
+A colleague uses **Import from clipboard** or **Import from file…**, checks
+the list of settings that would change, and applies it. Their own tokens and
+sign-ins stay as they are, and Application Insights still lists only the
+resources their own account can read.
+
 ## Building from source
 
 Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).

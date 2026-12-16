@@ -1,0 +1,171 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Huginn.Services;
+using Xunit;
+
+namespace Huginn.Tests;
+
+public sealed class TeamSettingsTests
+{
+    /// <summary>Every setting kept for one person alone. A new setting belongs here or among the shared ones.</summary>
+    private static readonly string[] Personal =
+    [
+        nameof(AppSettings.PollIntervalMinutes), nameof(AppSettings.SentryPollIntervalMinutes),
+        nameof(AppSettings.AppInsightsPollIntervalMinutes), nameof(AppSettings.ReleasedFixesSeen),
+        nameof(AppSettings.NowStripLines), nameof(AppSettings.MutedSentryIssues),
+        nameof(AppSettings.FlaggedSentryIssues), nameof(AppSettings.KnownSentryIssues),
+        nameof(AppSettings.KnownSentryRegressions), nameof(AppSettings.AssignedSentryIssues),
+        nameof(AppSettings.SentryCheckedAt), nameof(AppSettings.MutedFindings), nameof(AppSettings.FlaggedFindings),
+        nameof(AppSettings.WindowX), nameof(AppSettings.WindowY), nameof(AppSettings.WindowWidth),
+        nameof(AppSettings.WindowHeight), nameof(AppSettings.WindowState), nameof(AppSettings.MonitorMyBuilds),
+        nameof(AppSettings.AcknowledgedBuildIds), nameof(AppSettings.AcknowledgedPrIds),
+        nameof(AppSettings.ExplainPortalView), nameof(AppSettings.RankSentryByAllTime),
+        nameof(AppSettings.AdoEnabled), nameof(AppSettings.SentryEnabled), nameof(AppSettings.AppInsightsEnabled),
+        nameof(AppSettings.FocusedPane), nameof(AppSettings.NotifyPullRequests), nameof(AppSettings.NotifyBuilds),
+        nameof(AppSettings.NotifyCrashes), nameof(AppSettings.NotifyServices), nameof(AppSettings.AgentToken),
+    ];
+
+    private sealed class Vault : ICredentialStore
+    {
+        public Dictionary<string, string> Secrets { get; } = [];
+        public string? Get(string targetName) => Secrets.GetValueOrDefault(targetName);
+        public bool Set(string targetName, string secret, string? userName = null) { Secrets[targetName] = secret; return true; }
+        public bool Delete(string targetName) => Secrets.Remove(targetName);
+    }
+
+    private static AppSettings Team(ICredentialStore? store = null) => new(store ?? new NoCredentials())
+    {
+        Organization = "contoso",
+        Project = "Fabrikam",
+        WatchedPipelineIds = [12, 34],
+        ReadyMayWaitOn = ["Minimum number of reviewers"],
+        SentryOrganization = "contoso",
+        SentryRegionUrl = "https://de.sentry.io",
+        WatchedSentryProjects = ["mobile-app"],
+        SentryReleasedBranch = "app/release",
+        SentryReleaseCutDay = DayOfWeek.Thursday,
+        SentryEnvironment = "production",
+        AppInsightsTenantId = "tenant-1",
+        AppInsightsClientId = "client-1",
+        WatchedAppInsights = new() { ["app-1"] = "/subscriptions/s/web-prod" },
+        AppInsightsRoles = new() { ["app-1"] = ["mobile"] },
+        AppInsightsWindowMinutes = 240,
+        ActiveUsersMetric = "app.active_users",
+        CallerGaveUpCodes = [499, 498],
+        DeployRepository = "Fabrikam",
+        DeployTagPrefixes = ["prod-release/", "prod-hotfix/"],
+        IgnoredSubjects = ["GET /health*"],
+        AlwaysShownSubjects = ["POST /login"],
+    };
+
+    [Fact]
+    public void Every_setting_is_either_shared_or_kept_personal()
+    {
+        string[] all =
+        [
+            .. typeof(AppSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.SetMethod is not null && p.GetMethod is not null)
+                .Select(p => p.Name),
+        ];
+
+        Assert.Empty(all.Except(TeamSettings.SharedNames).Except(Personal));
+        Assert.Empty(TeamSettings.SharedNames.Intersect(Personal));
+        Assert.Empty(TeamSettings.SharedNames.Except(all));
+    }
+
+    [Fact]
+    public void An_export_carries_no_token_and_nothing_personal()
+    {
+        Vault vault = new();
+        AppSettings settings = Team(vault);
+        settings.SetPat("pat-secret-value");
+        settings.SetSentryToken("sentry-secret-value");
+        string agentToken = settings.EnsureAgentToken();
+        settings.MutedFindings["finding-1"] = 3;
+        settings.FlaggedSentryIssues["issue-1"] = "mine";
+        settings.WindowX = 1234;
+        settings.NotifyBuilds = false;
+
+        string json = TeamSettings.From(settings).ToJson();
+
+        Assert.DoesNotContain("pat-secret-value", json);
+        Assert.DoesNotContain("sentry-secret-value", json);
+        Assert.DoesNotContain(agentToken, json);
+        Assert.DoesNotContain("finding-1", json);
+        Assert.DoesNotContain("issue-1", json);
+        Assert.DoesNotContain("1234", json);
+        Assert.DoesNotContain("notify", json, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"huginn\": \"huginn-team-settings\"", json);
+        Assert.Contains("\"sentryReleaseCutDay\": \"Thursday\"", json);
+    }
+
+    [Fact]
+    public void An_import_takes_the_team_settings_and_keeps_the_receivers_own()
+    {
+        string json = TeamSettings.From(Team()).ToJson();
+        AppSettings receiver = new(new NoCredentials()) { NotifyCrashes = false };
+        receiver.MutedFindings["mine"] = 1;
+
+        TeamSettings shared = TeamSettings.Parse(json, out string error)!;
+        Assert.Equal("", error);
+        shared.ApplyTo(receiver);
+
+        Assert.Equal(TeamSettings.From(Team()).ToJson(), TeamSettings.From(receiver).ToJson());
+        Assert.False(receiver.NotifyCrashes);
+        Assert.Equal(1, receiver.MutedFindings["mine"]);
+    }
+
+    [Fact]
+    public void What_the_sender_left_empty_or_default_never_changes_the_receiver()
+    {
+        AppSettings sender = new(new NoCredentials()) { Organization = "contoso", CallerGaveUpCodes = [] };
+        AppSettings receiver = Team();
+
+        TeamSettings shared = TeamSettings.Parse(TeamSettings.From(sender).ToJson(), out _)!;
+        Assert.Empty(shared.ChangesTo(receiver));
+        shared.ApplyTo(receiver);
+
+        Assert.Equal("contoso", receiver.SentryOrganization);
+        Assert.Equal([499, 498], receiver.CallerGaveUpCodes);
+        Assert.Equal(DayOfWeek.Thursday, receiver.SentryReleaseCutDay);
+        Assert.Equal([12, 34], receiver.WatchedPipelineIds);
+        Assert.Equal("https://de.sentry.io", receiver.SentryRegionUrl);
+        Assert.Equal(240, receiver.AppInsightsWindowMinutes);
+        Assert.Equal(["GET /health*"], receiver.IgnoredSubjects);
+    }
+
+    [Theory]
+    [InlineData("hello", "This is not a Huginn settings export.")]
+    [InlineData("""{ "organization": "x" }""", "This is not a Huginn settings export.")]
+    [InlineData("""{ "huginn": "huginn-team-settings", "version": 2 }""", "This export is version 2, from a newer Huginn. Update Huginn to import it.")]
+    [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "appInsightsWindowMinutes": 0 }""", "The export's Application Insights window is not a number of minutes.")]
+    [InlineData("""{ "huginn": "huginn-team-settings", "version": 1, "sentryReleaseCutDay": 9 }""", "The export's release cut day is not a day of the week.")]
+    public void Text_that_is_not_an_export_is_refused_with_the_reason(string text, string expected)
+    {
+        Assert.Null(TeamSettings.Parse(text, out string error));
+        Assert.Equal(expected, error);
+    }
+
+    [Fact]
+    public void The_preview_lists_only_what_would_change()
+    {
+        AppSettings receiver = Team();
+        receiver.Project = "Other";
+        receiver.WatchedPipelineIds = [34, 56];
+        receiver.WatchedAppInsights = new() { ["app-1"] = "/subscriptions/s/web-prod" };
+        receiver.SentryReleaseCutDay = null;
+
+        TeamSettings shared = TeamSettings.Parse(TeamSettings.From(Team()).ToJson(), out _)!;
+        IReadOnlyList<TeamSettingChange> changes = shared.ChangesTo(receiver);
+
+        Assert.Equal(
+            [
+                new TeamSettingChange("Azure DevOps project", "Other", "Fabrikam"),
+                new TeamSettingChange("Watched pipelines", "2 pipelines", "2 pipelines"),
+                new TeamSettingChange("Release cut day", "not set", "Thursday"),
+            ],
+            changes);
+    }
+}

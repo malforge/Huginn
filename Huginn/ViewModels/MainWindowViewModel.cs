@@ -10,6 +10,8 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -480,22 +482,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _settings = settings;
         _notifications = notifications;
         _autoStart = PlatformFactory.CreateAutoStartService();
-        Organization = _settings.Organization;
-        Project = _settings.Project;
+        ShowConnectionFields();
         Pat = _settings.GetPat() ?? "";
-        SentryOrganization = _settings.SentryOrganization;
-        SentryReleasedBranch = _settings.SentryReleasedBranch;
-        DeployRepository = _settings.DeployRepository;
-        SelectedCutDay = _settings.SentryReleaseCutDay?.ToString() ?? "None";
-        SentryEnvironment = _settings.SentryEnvironment;
-        DeployTagPrefixesText = string.Join(", ", _settings.DeployTagPrefixes);
-        CallerGaveUpCodesText = string.Join(", ", _settings.CallerGaveUpCodes);
-        ActiveUsersMetric = _settings.ActiveUsersMetric;
-        SentryRegionUrl = _settings.SentryRegionUrl;
-        AppInsightsTenantId = _settings.AppInsightsTenantId;
-        AppInsightsClientId = _settings.AppInsightsClientId;
-        SelectedWindow = WindowChoices.FirstOrDefault(w => w.Minutes == _settings.AppInsightsWindowMinutes)
-                         ?? WindowChoices[0];
         SentryToken = _settings.GetSentryToken() ?? "";
         MonitorMyBuilds = _settings.MonitorMyBuilds;
         ExplainPortalView = _settings.ExplainPortalView;
@@ -678,6 +666,193 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         Organization?.Trim(), Project?.Trim(), Pat?.Trim(),
         SentryOrganization?.Trim(), SentryRegionUrl?.Trim(), SentryToken?.Trim(),
         AppInsightsTenantId?.Trim(), AppInsightsClientId?.Trim());
+
+    /// <summary>Fills the settings fields that are typed or picked from what is saved.</summary>
+    private void ShowConnectionFields()
+    {
+        Organization = _settings.Organization;
+        Project = _settings.Project;
+        SentryOrganization = _settings.SentryOrganization;
+        SentryReleasedBranch = _settings.SentryReleasedBranch;
+        DeployRepository = _settings.DeployRepository;
+        SelectedCutDay = _settings.SentryReleaseCutDay?.ToString() ?? "None";
+        SentryEnvironment = _settings.SentryEnvironment;
+        DeployTagPrefixesText = string.Join(", ", _settings.DeployTagPrefixes);
+        CallerGaveUpCodesText = string.Join(", ", _settings.CallerGaveUpCodes);
+        ActiveUsersMetric = _settings.ActiveUsersMetric;
+        SentryRegionUrl = _settings.SentryRegionUrl;
+        AppInsightsTenantId = _settings.AppInsightsTenantId;
+        AppInsightsClientId = _settings.AppInsightsClientId;
+        SelectedWindow = WindowChoices.FirstOrDefault(w => w.Minutes == _settings.AppInsightsWindowMinutes)
+                         ?? WindowChoices[0];
+    }
+
+    // Sharing settings with colleagues
+    [ObservableProperty] private string _shareStatus = "";
+    [ObservableProperty] private bool _hasPendingImport;
+    public ObservableCollection<TeamSettingChange> PendingImportChanges { get; } = [];
+    private TeamSettings? _pendingImport;
+
+    private const string TeamSettingsFileName = "huginn-team-settings.json";
+
+    private static readonly FilePickerFileType TeamSettingsFileType = new("Huginn settings") { Patterns = ["*.json"] };
+
+    private static IStorageProvider? StorageProvider =>
+        Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
+            ? desktop.MainWindow?.StorageProvider
+            : null;
+
+    /// <summary>The team settings as they stand, with whatever is typed in settings committed first.</summary>
+    private string TeamSettingsJson()
+    {
+        SaveAllConnections();
+        return TeamSettings.From(_settings).ToJson();
+    }
+
+    [RelayCommand]
+    private async Task CopyTeamSettingsAsync()
+    {
+        await CopyTextAsync(TeamSettingsJson());
+        ShareStatus = "Copied. A colleague pastes it under Settings, General, Import from clipboard.";
+    }
+
+    [RelayCommand]
+    private async Task SaveTeamSettingsAsync()
+    {
+        if (StorageProvider is not { } storage) return;
+        try
+        {
+            IStorageFile? file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Save Huginn settings",
+                SuggestedFileName = TeamSettingsFileName,
+                DefaultExtension = "json",
+                FileTypeChoices = [TeamSettingsFileType],
+            });
+            if (file is null) return;
+
+            await using Stream stream = await file.OpenWriteAsync();
+            await using StreamWriter writer = new(stream);
+            await writer.WriteAsync(TeamSettingsJson());
+            ShareStatus = $"Saved as {file.Name}.";
+        }
+        catch (Exception ex)
+        {
+            ShareStatus = $"Could not save the settings: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private async Task ImportTeamSettingsFromClipboardAsync()
+    {
+        string? text = null;
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
+            && desktop.MainWindow?.Clipboard is { } clipboard)
+        {
+            try
+            {
+                text = await clipboard.TryGetTextAsync();
+            }
+            catch (Exception ex)
+            {
+                ShareStatus = $"Could not read the clipboard: {ex.Message}";
+                return;
+            }
+        }
+        PreviewImport(text ?? "");
+    }
+
+    [RelayCommand]
+    private async Task ImportTeamSettingsFromFileAsync()
+    {
+        if (StorageProvider is not { } storage) return;
+        try
+        {
+            IReadOnlyList<IStorageFile> files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Import Huginn settings",
+                AllowMultiple = false,
+                FileTypeFilter = [TeamSettingsFileType],
+            });
+            if (files.Count == 0) return;
+
+            await using Stream stream = await files[0].OpenReadAsync();
+            using StreamReader reader = new(stream);
+            PreviewImport(await reader.ReadToEndAsync());
+        }
+        catch (Exception ex)
+        {
+            ShareStatus = $"Could not read the file: {ex.Message}";
+        }
+    }
+
+    /// <summary>Shows what an import would change, and holds it until applied or cancelled.</summary>
+    private void PreviewImport(string text)
+    {
+        CancelImport();
+        if (TeamSettings.Parse(text, out string error) is not { } shared)
+        {
+            ShareStatus = error;
+            return;
+        }
+
+        SaveAllConnections();
+        IReadOnlyList<TeamSettingChange> changes = shared.ChangesTo(_settings);
+        if (changes.Count == 0)
+        {
+            ShareStatus = "Nothing to change: your settings already match.";
+            return;
+        }
+
+        foreach (TeamSettingChange change in changes) PendingImportChanges.Add(change);
+        _pendingImport = shared;
+        HasPendingImport = true;
+        ShareStatus = changes.Count == 1 ? "1 setting would change." : $"{changes.Count} settings would change.";
+    }
+
+    [RelayCommand]
+    private void CancelImport()
+    {
+        _pendingImport = null;
+        PendingImportChanges.Clear();
+        HasPendingImport = false;
+        ShareStatus = "";
+    }
+
+    /// <summary>
+    /// Takes the previewed settings and reconnects. The pickers keep their own ticks over what is
+    /// saved, so they are emptied and listed again from the imported choices.
+    /// </summary>
+    [RelayCommand]
+    private void ApplyImport()
+    {
+        if (_pendingImport is not { } shared) return;
+        int count = PendingImportChanges.Count;
+
+        SaveAllConnections();
+        shared.ApplyTo(_settings);
+        _settings.Save();
+
+        AvailablePipelines.Clear();
+        FilteredPipelines.Clear();
+        AvailableSentryProjects.Clear();
+        AvailableComponents.Clear();
+        FilteredComponents.Clear();
+        ShowReadyPolicies(_settings.ReadyMayWaitOn, []);
+        ShowConnectionFields();
+        RefreshIgnoredPatterns();
+        RefreshAlwaysShown();
+        _settingsOnOpen = ConnectionFingerprint();
+
+        CancelImport();
+        ShareStatus = count == 1 ? "Imported 1 setting." : $"Imported {count} settings.";
+
+        _ = ConnectAsync();
+        _ = LoadPipelinesAsync();
+        _ = LoadReadyPoliciesAsync();
+        _ = LoadSentryProjectsAsync();
+        ReportAppInsightsState();
+    }
 
     private void SaveAllConnections()
     {

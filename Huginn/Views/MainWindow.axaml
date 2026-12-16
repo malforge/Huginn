@@ -3,6 +3,7 @@
         xmlns:vm="using:Huginn.ViewModels"
         xmlns:models="using:Huginn.Models"
         xmlns:views="using:Huginn.Views"
+        xmlns:services="using:Huginn.Services"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d" d:DesignWidth="700" d:DesignHeight="500"
@@ -992,6 +993,40 @@
                             </CheckBox>
                             <TextBlock Classes="pagenote"
                                        Text="The portal opens its own queries hub over the view, and may show the query in Simple mode with the KQL hidden. Neither can be set from a link."/>
+
+                            <TextBlock Classes="group" Text="Share with colleagues" Margin="0,12,0,0"/>
+                            <TextBlock Classes="pagenote"
+                                       Text="Connections, watched pipelines, projects and resources, deploy tags and held-back subjects. Never a token, and nothing set for you alone, such as mutes, flags or notifications. A setting left empty or at its default is left out, so it never overwrites a colleague's."/>
+                            <WrapPanel Orientation="Horizontal">
+                                <Button Content="Copy to clipboard" Margin="0,0,8,8" Command="{Binding CopyTeamSettingsCommand}"/>
+                                <Button Content="Save to file…" Margin="0,0,8,8" Command="{Binding SaveTeamSettingsCommand}"/>
+                                <Button Content="Import from clipboard" Margin="0,0,8,8" Command="{Binding ImportTeamSettingsFromClipboardCommand}"/>
+                                <Button Content="Import from file…" Margin="0,0,8,8" Command="{Binding ImportTeamSettingsFromFileCommand}"/>
+                            </WrapPanel>
+                            <TextBlock Classes="pagenote" Text="{Binding ShareStatus}" TextWrapping="Wrap"/>
+                            <Border IsVisible="{Binding HasPendingImport}" Padding="10" CornerRadius="6"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <StackPanel Spacing="6">
+                                    <ItemsControl ItemsSource="{Binding PendingImportChanges}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="services:TeamSettingChange">
+                                                <Grid ColumnDefinitions="200,*" Margin="0,2">
+                                                    <TextBlock Text="{Binding Setting}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                    <TextBlock Grid.Column="1" TextWrapping="Wrap">
+                                                        <Run Text="{Binding Before}"/>
+                                                        <Run Text=" → "/>
+                                                        <Run Text="{Binding After}"/>
+                                                    </TextBlock>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                        <Button Content="Apply" Classes="accent" Command="{Binding ApplyImportCommand}"/>
+                                        <Button Content="Cancel" Command="{Binding CancelImportCommand}"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </Panel>
                 </ScrollViewer>
