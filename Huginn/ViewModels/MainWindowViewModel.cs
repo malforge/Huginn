@@ -2523,7 +2523,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         ServerTile = AppInsightsEnabled && _serviceLastPolled != default
-            ? ServerJudge.Judge(_poller.LatestDeploy, _lastFindings, DateTimeOffset.UtcNow)
+            ? ServerJudge.Judge(_poller.LatestDeploy, _lastFindings, DateTimeOffset.UtcNow, _poller.LiveBuilds)
             : null;
 
         List<(HealthLevel Level, IEnumerable<string> Reasons)> judged =

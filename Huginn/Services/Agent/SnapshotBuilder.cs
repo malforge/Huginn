@@ -27,6 +27,8 @@ public static class SnapshotBuilder
             Reasons = [.. server.Reasons],
             Deploy = server.Deploy?.Tag ?? "",
             DeployedAt = server.Deploy?.At,
+            DeployCommit = server.Deploy?.Commit ?? "",
+            LiveBuilds = [.. server.Live.Select(b => new AgentLiveBuild { Source = b.Source, Commit = b.Commit, Share = b.Share })],
         },
         Releases =
         [

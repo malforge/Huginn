@@ -559,6 +559,76 @@ public sealed class AppInsightsMonitor
     /// <summary>Reads the active people again on the next poll, as after a change of the metric or the roles.</summary>
     public void InvalidateActiveUsers() => _active.Clear();
 
+    private readonly Dictionary<string, (DateTimeOffset Read, LiveBuild? Build)> _live = [];
+
+    /// <summary>How long a reading of the live build stays good. A deploy rolls out over minutes.</summary>
+    private static readonly TimeSpan LiveBuildLifetime = TimeSpan.FromMinutes(10);
+
+    /// <summary>How far back the requests that name the live build are read.</summary>
+    private static readonly TimeSpan LiveBuildLookback = TimeSpan.FromMinutes(30);
+
+    /// <summary>The build answering each watched resource that names one, as last read.</summary>
+    public IReadOnlyList<LiveBuild> LiveBuilds =>
+        [.. _live.Values.Select(v => v.Build).OfType<LiveBuild>().OrderBy(b => b.Source)];
+
+    /// <summary>
+    /// Reads which server build answered each watched resource's recent requests, from the
+    /// commit its application_Version carries. A resource whose server does not put one there
+    /// has no live build. A resource that fails keeps its last reading.
+    /// </summary>
+    public async Task ReadLiveBuildsAsync(
+        AppInsightsApiClient client, IReadOnlyList<AppInsightsComponent> components, CancellationToken ct)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (string gone in _live.Keys.Where(k => components.All(c => c.DisplayName != k)).ToList()) _live.Remove(gone);
+
+        foreach (AppInsightsComponent component in components)
+        {
+            if (_live.TryGetValue(component.DisplayName, out var cached) && now - cached.Read < LiveBuildLifetime) continue;
+
+            try
+            {
+                string role = component.RoleClause.Length == 0 ? "" : " " + component.RoleClause;
+                QueryTable versions = await client.QueryAsync(component.AppId, $"""
+                    requests
+                    | where timestamp > ago({(int)LiveBuildLookback.TotalMinutes}m){role}
+                    | summarize calls = sum(itemCount) by version = application_Version
+                    """, ct);
+
+                _live[component.DisplayName] = (now, FromVersions(component.DisplayName, versions));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Error($"Could not read the live build of {component.DisplayName}: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The commit that answered most of the requests, from versions of the form
+    /// "1.0.0+&lt;commit&gt;". Null when none names a commit.
+    /// </summary>
+    public static LiveBuild? FromVersions(string source, QueryTable versions)
+    {
+        int versionAt = versions.IndexOf("version"), callsAt = versions.IndexOf("calls");
+        Dictionary<string, long> byCommit = new(StringComparer.OrdinalIgnoreCase);
+        foreach (IReadOnlyList<string> row in versions.Rows)
+        {
+            System.Text.RegularExpressions.Match m =
+                System.Text.RegularExpressions.Regex.Match(Text(row, versionAt), @"\+([0-9a-fA-F]{7,40})\b");
+            if (!m.Success) continue;
+
+            string commit = m.Groups[1].Value.ToLowerInvariant();
+            byCommit[commit] = byCommit.GetValueOrDefault(commit) + Number(row, callsAt);
+        }
+
+        long total = byCommit.Values.Sum();
+        if (byCommit.Count == 0 || total == 0) return null;
+
+        List<string> commits = [.. byCommit.OrderByDescending(c => c.Value).Select(c => c.Key)];
+        return new LiveBuild(source, commits[0], (double)byCommit[commits[0]] / total, commits);
+    }
+
     /// <summary>How long ago a deploy may be and still be asked about. Retention and cost both bound it.</summary>
     private static readonly TimeSpan DeployLookback = TimeSpan.FromDays(7);
 

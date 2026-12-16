@@ -190,7 +190,10 @@ public static class McpServer
             + "currentReleases: each app and platform's current release with crashFreeUsers24h "
             + "and sessionUsers24h. health: the overall level and each release and the server "
             + "judged, with crashFree since release, baseline (the previous release at the same "
-            + "age), crashingPerDay and the worst crash.",
+            + "age), crashingPerDay and the worst crash; for the server, the deploy tag, the "
+            + "commit it points at (deployCommit) and liveBuilds: per resource whose server puts "
+            + "its commit in application_Version, the commit answering most of the last half "
+            + "hour's requests and its share, below 1 while a deploy rolls out.",
             new JsonObject()),
 
         Tool("huginn_pull_requests",

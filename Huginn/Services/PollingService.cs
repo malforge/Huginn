@@ -218,6 +218,9 @@ public sealed class PollingService : IDisposable
         .. _settings.AppInsightsEnabled ? _appInsightsMonitor.ActiveUsers : [],
     ];
 
+    /// <summary>The server build answering each watched Application Insights resource whose server names one.</summary>
+    public IReadOnlyList<LiveBuild> LiveBuilds => _settings.AppInsightsEnabled ? _appInsightsMonitor.LiveBuilds : [];
+
     /// <summary>Reads Application Insights' active people again on the next poll.</summary>
     public void InvalidateActiveUsers() => _appInsightsMonitor.InvalidateActiveUsers();
 
@@ -322,6 +325,7 @@ public sealed class PollingService : IDisposable
             ];
             var snapshot = await _appInsightsMonitor.PollAsync(client, components, _settings, versions, LatestDeploy, ct);
             await _appInsightsMonitor.ReadActiveUsersAsync(client, components, _settings.ActiveUsersMetric, ct);
+            await _appInsightsMonitor.ReadLiveBuildsAsync(client, components, ct);
 
             // Nothing readable means the findings below describe nothing. Publishing them would
             // clear the board and read as all clear, so the last known state is kept instead, the

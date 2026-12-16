@@ -473,7 +473,7 @@ public sealed class AdoApiClient : IDisposable
 
         // Peeled, so an annotated tag also names the commit it points at, and a lightweight one
         // (which names a commit itself) is told apart without a lookup that would answer 404.
-        List<(string Name, string ObjectId, bool Annotated)> tags = [];
+        List<(string Name, string ObjectId, string Commit, bool Annotated)> tags = [];
         foreach (string prefix in prefixes)
         {
             using JsonDocument? refs = await GetJsonAsync(
@@ -485,7 +485,8 @@ public sealed class AdoApiClient : IDisposable
                 string name = (entry.GetProperty("name").GetString() ?? "").Replace("refs/tags/", "");
                 bool annotated = entry.TryGetProperty("peeledObjectId", out JsonElement peeled)
                                  && peeled.ValueKind == JsonValueKind.String && peeled.GetString() is { Length: > 0 };
-                tags.Add((name, entry.GetProperty("objectId").GetString() ?? "", annotated));
+                string id = entry.GetProperty("objectId").GetString() ?? "";
+                tags.Add((name, id, annotated ? peeled.GetString()! : id, annotated));
             }
         }
 
@@ -493,14 +494,14 @@ public sealed class AdoApiClient : IDisposable
 
         // The prefix is part of the order, so the newest of several kinds is picked by the
         // part after it.
-        (string newestName, string objectId, bool isAnnotated) = tags
+        (string newestName, string objectId, string commit, bool isAnnotated) = tags
             .OrderByDescending(t => prefixes.Aggregate(t.Name, (n, p) => n.StartsWith(p, StringComparison.Ordinal) ? n[p.Length..] : n),
                                NaturalComparer.Instance)
             .First();
 
         DateTimeOffset at = await TagDateAsync(repo, newestName, objectId, isAnnotated, ct)
                             ?? throw new HttpRequestException($"Could not read when {newestName} was made");
-        return new Deploy(newestName, at);
+        return new Deploy(newestName, at, commit);
     }
 
     /// <summary>

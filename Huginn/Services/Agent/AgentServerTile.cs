@@ -19,4 +19,10 @@ public sealed class AgentServerTile
     public string Deploy { get; set; } = "";
 
     public DateTimeOffset? DeployedAt { get; set; }
+
+    /// <summary>The commit the newest deploy tag points at. Empty when not known.</summary>
+    public string DeployCommit { get; set; } = "";
+
+    /// <summary>The build answering each watched resource whose server names one.</summary>
+    public List<AgentLiveBuild> LiveBuilds { get; set; } = [];
 }

@@ -7,6 +7,9 @@ public sealed class ServerTile
 {
     public Deploy? Deploy { get; init; }
 
+    /// <summary>The build answering each watched resource that names one.</summary>
+    public IReadOnlyList<LiveBuild> Live { get; init; } = [];
+
     public HealthLevel Level { get; init; }
 
     /// <summary>What made it amber or red, one phrase each. Empty when green.</summary>
