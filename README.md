@@ -162,7 +162,9 @@ Under Settings, General, **Copy to clipboard** or **Save to file…** exports
 the setup a team shares: the connections, watched pipelines, Sentry projects
 and Application Insights resources, deploy tags and held-back subjects. It
 never holds a token, nor anything set for one person, such as mutes, flags or
-notifications. A setting left empty or at its default is left out.
+notifications. A setting left empty or at its default is left out, and so is
+a self-hosted Sentry address: an import sends the receiver's Sentry token to
+the address it names, so only sentry.io regions are taken.
 
 A colleague uses **Import from clipboard** or **Import from file…**, checks
 the list of settings that would change, and applies it. Their own tokens and

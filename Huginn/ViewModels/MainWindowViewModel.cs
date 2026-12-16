@@ -349,15 +349,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private string _appInsightsAccount = "";
     /// <summary>How far back the service rules look, as a handful of familiar spans.</summary>
     public IReadOnlyList<WindowChoice> WindowChoices { get; } =
-    [
-        new("Last hour", 60),
-        new("Last 3 hours", 180),
-        new("Last 6 hours", 360),
-        new("Last 12 hours", 720),
-        new("Last day", 1440),
-        new("Last 3 days", 4320),
-        new("Last week", 10080),
-    ];
+        [.. AppSettings.AppInsightsWindowChoices.Select(WindowChoice.For)];
 
     [ObservableProperty] private WindowChoice? _selectedWindow;
     [ObservableProperty] private bool _monitorMyBuilds;
@@ -786,7 +778,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
-    /// <summary>Shows what an import would change, and holds it until applied or cancelled.</summary>
+    /// <summary>Shows what an import would change, and holds it until applied or canceled.</summary>
     private void PreviewImport(string text)
     {
         CancelImport();
@@ -821,7 +813,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     /// <summary>
     /// Takes the previewed settings and reconnects. The pickers keep their own ticks over what is
-    /// saved, so they are emptied and listed again from the imported choices.
+    /// saved, so they are emptied: pipelines, policies and Sentry projects are listed again, and the
+    /// resources wait for their load button, since listing them can open a sign-in.
     /// </summary>
     [RelayCommand]
     private void ApplyImport()
@@ -838,6 +831,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         AvailableSentryProjects.Clear();
         AvailableComponents.Clear();
         FilteredComponents.Clear();
+        ComponentPickerStatus = "";
         ShowReadyPolicies(_settings.ReadyMayWaitOn, []);
         ShowConnectionFields();
         RefreshIgnoredPatterns();
@@ -1088,11 +1082,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         IsLoadingSentryProjects = true;
         SentryProjectPickerStatus = "Loading projects…";
+        int load = ++_sentryProjectLoad;
         try
         {
             var region = string.IsNullOrWhiteSpace(SentryRegionUrl) ? "https://sentry.io" : SentryRegionUrl.Trim();
             using var client = new SentryApiClient($"{region.TrimEnd('/')}/api/0", SentryToken.Trim());
             var slugs = await client.GetProjectSlugsAsync(SentryOrganization.Trim());
+            if (load != _sentryProjectLoad) return;
 
             var selected = new HashSet<string>(
                 AvailableSentryProjects.Where(p => p.IsSelected).Select(p => p.Slug));
@@ -1120,13 +1116,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
             SentryProjectPickerStatus = $"{slugs.Count} project{(slugs.Count != 1 ? "s" : "")} found";
         }
-        catch (Exception ex)
+        catch (Exception ex) when (load == _sentryProjectLoad)
         {
             SentryProjectPickerStatus = ex.Message;
         }
+        catch (Exception) { }
         finally
         {
-            IsLoadingSentryProjects = false;
+            if (load == _sentryProjectLoad) IsLoadingSentryProjects = false;
         }
     }
 
@@ -2183,6 +2180,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>
+    /// Counts the pipeline and Sentry project loads, so one that a newer load has replaced, such as
+    /// one for the project before an import, never fills the picker.
+    /// </summary>
+    private int _pipelineLoad;
+    private int _sentryProjectLoad;
+
     [RelayCommand]
     private async Task LoadPipelinesAsync()
     {
@@ -2197,11 +2201,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         IsLoadingPipelines = true;
         PipelinePickerStatus = "Loading pipelines…";
         PipelinePickerTooltip = "";
+        int load = ++_pipelineLoad;
 
         try
         {
             using var client = new AdoApiClient(Organization.Trim(), Project.Trim(), Pat.Trim());
             var definitions = await client.GetBuildDefinitionsAsync();
+            if (load != _pipelineLoad) return;
 
             // Preserve current selections across refresh
             var selected = new HashSet<int>(
@@ -2228,14 +2234,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             PipelineFilter = "";
             ApplyPipelineFilter();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (load == _pipelineLoad)
         {
             PipelinePickerStatus = "⚠";
             PipelinePickerTooltip = ex.Message;
         }
+        catch (Exception) { }
         finally
         {
-            IsLoadingPipelines = false;
+            if (load == _pipelineLoad) IsLoadingPipelines = false;
         }
     }
 

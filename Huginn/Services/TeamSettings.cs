@@ -8,13 +8,14 @@ namespace Huginn.Services;
 
 /// <summary>
 /// The settings a team shares: where to connect, what to watch and how to read it. Never a token,
-/// and nothing one person set for themselves, such as mutes, flags, notifications or the window.
+/// and nothing one person set for themselves, such as mutes, flags, notifications or the window position.
 /// </summary>
 /// <remarks>
 /// A field is shared only when it is listed here, so a setting added later stays private until
 /// someone decides otherwise. An export leaves out what is empty or the default, and an import
 /// applies only what the export holds, so sharing never blanks a setting the receiver has, nor
-/// resets one to its default.
+/// resets one to its default. Settings that only mean something together, the resources and their
+/// services, and what is held back and what is always shown, are applied as one.
 /// </remarks>
 public sealed partial class TeamSettings
 {
@@ -89,9 +90,20 @@ public sealed partial class TeamSettings
             error = $"This export is version {shared.Version}, from a newer Huginn. Update Huginn to import it.";
             return null;
         }
-        if (shared.AppInsightsWindowMinutes is <= 0)
+        if (shared.AppInsightsWindowMinutes is { } minutes && !AppSettings.AppInsightsWindowChoices.Contains(minutes))
         {
-            error = "The export's Application Insights window is not a number of minutes.";
+            error = "The export's Application Insights window is not one Huginn offers.";
+            return null;
+        }
+        if (shared.SentryRegionUrl is { } region && !string.IsNullOrWhiteSpace(region) && !IsSentryRegion(region))
+        {
+            // The receiver's Sentry token goes to this address, so only Sentry's own hosts are taken.
+            error = "The export's Sentry region is not a sentry.io address. A self-hosted Sentry is typed under Settings, Sentry.";
+            return null;
+        }
+        if (shared.HoldsEmptyEntry())
+        {
+            error = "The export holds an empty entry, so it was edited or cut short.";
             return null;
         }
         if (shared.SentryReleaseCutDay is { } day && !Enum.IsDefined(day))
@@ -102,6 +114,22 @@ public sealed partial class TeamSettings
 
         error = "";
         return shared;
+    }
+
+    /// <summary>Whether <paramref name="url"/> is an https address on sentry.io or one of its regions.</summary>
+    public static bool IsSentryRegion(string url) =>
+        Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri? uri)
+        && uri.Scheme == Uri.UriSchemeHttps
+        && uri.UserInfo.Length == 0
+        && (uri.Host.Equals("sentry.io", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith(".sentry.io", StringComparison.OrdinalIgnoreCase));
+
+    private bool HoldsEmptyEntry()
+    {
+        List<string>?[] lists = [ReadyMayWaitOn, WatchedSentryProjects, DeployTagPrefixes, IgnoredSubjects, AlwaysShownSubjects];
+        return lists.Any(l => l?.Any(e => e is null) == true)
+            || WatchedAppInsights?.Values.Any(v => v is null) == true
+            || AppInsightsRoles?.Values.Any(v => v is null || v.Any(e => e is null)) == true;
     }
 
     /// <summary>Each setting the import would change, as it is now and as it would be.</summary>
@@ -122,7 +150,8 @@ public sealed partial class TeamSettings
         Strings("ReadyMayWaitOn", "Policies exempt from Ready to complete", t => t.ReadyMayWaitOn, s => s.ReadyMayWaitOn, (s, v) => s.ReadyMayWaitOn = v, (t, v) => t.ReadyMayWaitOn = v),
 
         Text("SentryOrganization", "Sentry organization", t => t.SentryOrganization, s => s.SentryOrganization, (s, v) => s.SentryOrganization = v, (t, v) => t.SentryOrganization = v),
-        Text("SentryRegionUrl", "Sentry region", t => t.SentryRegionUrl, s => s.SentryRegionUrl, (s, v) => s.SentryRegionUrl = v, (t, v) => t.SentryRegionUrl = v),
+        Text("SentryRegionUrl", "Sentry region", t => t.SentryRegionUrl, s => s.SentryRegionUrl, (s, v) => s.SentryRegionUrl = v,
+            (t, v) => t.SentryRegionUrl = v is not null && IsSentryRegion(v) ? v : null),
         Strings("WatchedSentryProjects", "Sentry projects", t => t.WatchedSentryProjects, s => s.WatchedSentryProjects, (s, v) => s.WatchedSentryProjects = v, (t, v) => t.WatchedSentryProjects = v),
         Text("SentryReleasedBranch", "Released branch", t => t.SentryReleasedBranch, s => s.SentryReleasedBranch, (s, v) => s.SentryReleasedBranch = v, (t, v) => t.SentryReleasedBranch = v),
         new Field(
@@ -143,14 +172,15 @@ public sealed partial class TeamSettings
             (s, t) => t.WatchedAppInsights = s.WatchedAppInsights.Count > 0 ? new(s.WatchedAppInsights) : null,
             t => Key(t.WatchedAppInsights),
             s => Key(s.WatchedAppInsights)),
+        // Follows the resources: an export naming resources without services means every service.
         new Field(
             "AppInsightsRoles", "Services per resource",
-            t => t.AppInsightsRoles is { Count: > 0 } r ? Count(r.Values.Sum(v => v.Count), "service") : null,
+            t => t.CarriesResources ? Count((t.AppInsightsRoles ?? []).Values.Sum(v => v.Count), "service") : null,
             s => Count(s.AppInsightsRoles.Values.Sum(v => v.Count), "service"),
-            (t, s) => { if (t.AppInsightsRoles is { Count: > 0 } r) s.AppInsightsRoles = r.ToDictionary(e => e.Key, e => new List<string>(e.Value)); },
+            (t, s) => { if (t.CarriesResources) s.AppInsightsRoles = (t.AppInsightsRoles ?? []).ToDictionary(e => e.Key, e => new List<string>(e.Value)); },
             (s, t) => t.AppInsightsRoles = s.AppInsightsRoles.Count > 0 ? s.AppInsightsRoles.ToDictionary(e => e.Key, e => new List<string>(e.Value)) : null,
-            t => Key(t.AppInsightsRoles?.ToDictionary(e => e.Key, e => string.Join(",", e.Value))),
-            s => Key(s.AppInsightsRoles.ToDictionary(e => e.Key, e => string.Join(",", e.Value)))),
+            t => t.CarriesResources ? Key(t.AppInsightsRoles?.ToDictionary(e => e.Key, e => string.Join(",", e.Value))) ?? "" : null,
+            s => Key(s.AppInsightsRoles.ToDictionary(e => e.Key, e => string.Join(",", e.Value))) ?? ""),
         new Field(
             "AppInsightsWindowMinutes", "Application Insights window",
             t => t.AppInsightsWindowMinutes is { } m ? $"{m} min" : null,
@@ -168,8 +198,20 @@ public sealed partial class TeamSettings
         Strings("DeployTagPrefixes", "Deploy tags", t => t.DeployTagPrefixes, s => s.DeployTagPrefixes, (s, v) => s.DeployTagPrefixes = v, (t, v) => t.DeployTagPrefixes = v),
 
         Strings("IgnoredSubjects", "Held back", t => t.IgnoredSubjects, s => s.IgnoredSubjects, (s, v) => s.IgnoredSubjects = v, (t, v) => t.IgnoredSubjects = v),
-        Strings("AlwaysShownSubjects", "Always shown", t => t.AlwaysShownSubjects, s => s.AlwaysShownSubjects, (s, v) => s.AlwaysShownSubjects = v, (t, v) => t.AlwaysShownSubjects = v),
+        // Follows what is held back: the exceptions an export carries are the ones made to its patterns.
+        new Field(
+            "AlwaysShownSubjects", "Always shown",
+            t => t.CarriesSubjects ? (t.AlwaysShownSubjects is { Count: > 0 } a ? string.Join(", ", a) : "none") : null,
+            s => string.Join(", ", s.AlwaysShownSubjects),
+            (t, s) => { if (t.CarriesSubjects) s.AlwaysShownSubjects = [.. t.AlwaysShownSubjects ?? []]; },
+            (s, t) => t.AlwaysShownSubjects = s.AlwaysShownSubjects.Count > 0 ? [.. s.AlwaysShownSubjects] : null,
+            t => t.CarriesSubjects ? string.Join(", ", t.AlwaysShownSubjects ?? []) : null,
+            s => string.Join(", ", s.AlwaysShownSubjects)),
     ];
+
+    private bool CarriesResources => WatchedAppInsights is { Count: > 0 } || AppInsightsRoles is { Count: > 0 };
+
+    private bool CarriesSubjects => IgnoredSubjects is { Count: > 0 } || AlwaysShownSubjects is { Count: > 0 };
 
     private static string Count(int n, string noun) => $"{n} {noun}{(n == 1 ? "" : "s")}";
 

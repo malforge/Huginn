@@ -211,6 +211,9 @@ public sealed partial class AppSettings
     /// </summary>
     public int AppInsightsWindowMinutes { get; set; } = 60;
 
+    /// <summary>The windows the settings offer, in minutes, shortest first.</summary>
+    public static IReadOnlyList<int> AppInsightsWindowChoices { get; } = [60, 180, 360, 720, 1440, 4320, 10080];
+
     // Application Insights
     public string AppInsightsTenantId { get; set; } = "";
 
